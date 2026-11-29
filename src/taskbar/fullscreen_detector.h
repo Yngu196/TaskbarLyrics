@@ -29,6 +29,8 @@ private:
     bool lastFullscreenState_{false};
     bool forceDebounceReset_{false};
     bool shellMenuSuppress_{false};  // Shell 菜单激活期间抑制全屏隐藏
+    unsigned long long lastProbeTick_{0};  // 上次实际全屏探测的 tick（毫秒）
+    bool probedFullscreen_{false};         // 最近一次探测结果，节流期间复用
 };
 
 } // namespace moekoe

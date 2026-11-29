@@ -150,7 +150,15 @@ bool FullscreenDetector::Update(bool enableFullscreenHide, bool debugLog, bool& 
         return false;
     }
 
-    const bool isFullscreen = IsForegroundFullscreen(debugLog);
+    // 全屏探测节流：前台窗口不会在几帧内频繁切换，每 100ms 探测一次即可，
+    // 其余帧复用上次结果继续防抖；省去每帧十余次 USER32 调用。
+    constexpr unsigned long long kProbeIntervalMs = 100;
+    const unsigned long long now = ::GetTickCount64();
+    if (now - lastProbeTick_ >= kProbeIntervalMs) {
+        lastProbeTick_ = now;
+        probedFullscreen_ = IsForegroundFullscreen(debugLog);
+    }
+    const bool isFullscreen = probedFullscreen_;
 
     // Shell 菜单抑制：MENUPOPUPSTART 恢复歌词后阻止防抖立即再次隐藏。
     // 当前台窗口真正离开全屏应用时自动解除抑制。
