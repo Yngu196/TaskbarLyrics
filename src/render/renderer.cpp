@@ -263,6 +263,10 @@ void TaskbarRenderer::CreateRenderTarget() {
     blurredBgBrush_.Reset();
     blurredBgBitmapW_ = 0.0f;
     cachedCoverUrl_.clear();
+    // 位图随 renderTarget 一起失效：复位 fade 状态，避免残留的 fade 起点
+    // 与新下载的封面叠加，导致暂停时封面停在半透明状态
+    coverFadingIn_ = false;
+    coverFadeAlpha_ = 1.0f;
     cachedLayout_.Reset();
     cachedKaraokeText_.clear();
     cachedTextWidth_ = 0.0f;
@@ -736,9 +740,12 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
         (coverCtx_->coverLoadInProgress.load(std::memory_order_acquire) ||
          coverCtx_->pendingCoverQueue.size_approx() > 0);
     // 无封面位图时持续重绘，确保下载结果和 fallback 都能及时落屏。
+    // coverFadingIn_ 也必须计入：封下载完成后会启动 350ms fade-in（alpha 从 0 开始），
+    // 暂停状态下 progress 冻结、stateChanged 为 false，若不持续重绘推进 fade，
+    // 画面会停在 alpha≈0 的“封面消失”状态，只能等 hover 触发重绘才恢复。
     const bool needCoverRedraw = settings_.enableCover &&
         ((state.isPlaying && !state.coverArtUrl.empty() && !d2dCoverBitmap_) ||
-         coverQueuePending);
+         coverQueuePending || coverFadingIn_);
     if (!stateChanged && !marqueeNeedsRedraw && !needCoverRedraw &&
         !cardScrollNeedsRedraw && !cardMarqueeNeedsRedraw && !kP3NeedsRedraw) {
         return;
