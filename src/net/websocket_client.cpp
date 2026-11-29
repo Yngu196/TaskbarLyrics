@@ -378,9 +378,10 @@ void WebSocketClient::DispatchWsMessage(const std::string& raw) {
                 onState_(st);
             }
 
-            // 只有 lyricsData 是数组格式时才解析 JSON 行
-            // KRC 格式已经在上面 ParseKrc 中处理完毕，跳过此循环
-            for (const auto& lineJson : *lyricsArray) {
+            // 只有 lyricsData 是数组格式时才解析 JSON 行；
+            // KRC 格式已在上面 ParseKrcString 处理完毕，此时 lyricsArray 为 nullptr，必须跳过。
+            // 注意：hasLD 在 KRC 分支也会置 true，不能用它判断是否可解引用 lyricsArray。
+            if (lyricsArray) for (const auto& lineJson : *lyricsArray) {
                 // 限制歌词总行数
                 if (data.lines.size() >= constants::MAX_LYRIC_LINES) break;
 
