@@ -138,8 +138,9 @@ function isLocalEndpoint(url) {
     try {
         const u = new URL(url);
         if (!['ws:', 'wss:', 'http:', 'https:'].includes(u.protocol)) return false;
+        // 与 manifest.json 的 host_permissions 保持一致（最小权限原则）
         const host = u.hostname.toLowerCase();
-        return host === '127.0.0.1' || host === 'localhost' || host === '[::1]';
+        return host === '127.0.0.1';
     } catch (_) {
         return false;
     }
@@ -281,6 +282,7 @@ chrome.runtime.onConnect.addListener((port) => {
                     }
                     pending.delete(message.requestId);
                     pending.delete('__seq__' + message.requestId);
+                    if (entry.timer) clearTimeout(entry.timer);
                     entry.resolve(message.result);
                 }
             } else {
@@ -288,6 +290,7 @@ chrome.runtime.onConnect.addListener((port) => {
                 const entry = pending.get(message.requestId);
                 if (entry) {
                     pending.delete(message.requestId);
+                    if (entry.timer) clearTimeout(entry.timer);
                     entry.resolve(message.result);
                 }
             }
@@ -325,7 +328,10 @@ chrome.runtime.onConnect.addListener((port) => {
             const entry = pending.get(id);
             pending.delete(id);
             pending.delete('__seq__' + id);
-            if (entry) entry.reject(new Error('Native Host Bridge 已断开'));
+            if (entry) {
+                if (entry.timer) clearTimeout(entry.timer);
+                entry.reject(new Error('Native Host Bridge 已断开'));
+            }
         }
     });
 });
@@ -342,17 +348,17 @@ function sendBridgeRequest(type, payload) {
         messageSeq++;
         scheduleStateSave();
         bridgePort.postMessage({ type, payload, requestId: id, seq: messageSeq });
-        pending.set(id, { resolve, reject });
         pending.set('__seq__' + id, messageSeq);  // 记录发送时的序列号
 
-        // 10 秒超时
-        setTimeout(() => {
+        // 10 秒超时；定时器句柄随 entry 保存，响应/断开时清除，避免空转
+        const timer = setTimeout(() => {
             if (pending.has(id)) {
                 pending.delete(id);
                 pending.delete('__seq__' + id);
                 reject(new Error('Native Host 请求超时'));
             }
         }, 10000);
+        pending.set(id, { resolve, reject, timer });
     });
 }
 
@@ -622,20 +628,6 @@ function forwardSeekToPage(position, duration) {
     });
 }
 
-// ---- 发送控制命令 ----
-
-function sendControl(command) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    try {
-        ws.send(JSON.stringify({
-            type: 'control',
-            data: { command }
-        }));
-    } catch (e) {
-        console.error('[TaskbarLyrics] 发送控制命令失败:', e);
-    }
-}
-
 // ---- 与 Popup 通信 ----
 
 function broadcastToPopup(data) {
@@ -661,11 +653,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 port: wsPort,
                 endpoint: apiWsUrl || null
             });
-            return true;
-
-        case 'control':
-            sendControl(message.command);
-            sendResponse({ success: true });
             return true;
 
         case 'reconnect':
@@ -710,8 +697,7 @@ async function saveState() {
         lastConnectTime,
         wsPort,
         wsProtocol,
-        messageSeq,
-        cachedAuthToken
+        messageSeq
     };
     try {
         await chrome.storage.session.set({ [SESSION_KEY]: state });
@@ -730,7 +716,7 @@ async function restoreState() {
             wsPort = (typeof s.wsPort === 'number') ? s.wsPort : DEFAULT_WS_PORT;
             wsProtocol = (typeof s.wsProtocol === 'string') ? s.wsProtocol : DEFAULT_WS_PROTOCOL;
             messageSeq = (typeof s.messageSeq === 'number') ? s.messageSeq : 0;
-            cachedAuthToken = (typeof s.cachedAuthToken === 'string') ? s.cachedAuthToken : null;
+            // token 只从 storage.local 的密文恢复（密钥在 session），不在此处明文落盘
             // connected 仅在 Worker 刚启动时无意义（ws 对象已销毁），
             // 但若之前已中止重连则不自动连接
             connected = false;

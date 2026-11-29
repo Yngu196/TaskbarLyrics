@@ -67,7 +67,7 @@ MoeKoeMusic-TaskbarLyrics/
 │   └── x64/  arm64/  icons/               # 各架构主程序 + 运行时 DLL + 运行时图标（构建产物）
 ├── scripts/
 │   ├── bootstrap.ps1          # 干净克隆 → 依赖就位（vcpkg classic + submodule）
-│   ├── vcpkg_contract.ps1     # 依赖契约：读 vcpkg.json 的包名 + 唯一一份 12 文件清单
+│   ├── vcpkg_contract.ps1     # 依赖契约：读 vcpkg.json 的包名 + 唯一一份 13 文件清单
 │   ├── check_build_env.ps1    # 只读构建环境自检（与 bootstrap 共用契约模块）
 │   ├── copy_vc_runtime.ps1    # CRT 两级来源补齐 + 逐文件 PE 架构校验
 │   ├── pack_zip.py / verify_package.py  # 打包 / 双架构完整性 + PE 校验
@@ -75,7 +75,7 @@ MoeKoeMusic-TaskbarLyrics/
 ├── tests/                     # Catch2 v3 单元测试（5 个目标，见 5.4）
 │   └── test_lyrics_parser / test_krc_parser / test_spectrum_math /
 │       test_http_lifecycle / test_single_instance (.cpp)
-├── third_party/               # httplib / concurrentqueue（内置）、ixwebsocket（git submodule）
+├── third_party/               # concurrentqueue（内置）、ixwebsocket（git submodule）；httplib 由 vcpkg 提供
 ├── .github/workflows/         # build.yml（push/PR 双架构构建，不跑测试）、release.yml（v* tag 发布）
 ├── CMakeLists.txt             # 手动定位 vcpkg、triplet 强绑定、POST_BUILD CRT、测试目标
 ├── CMakePresets.json          # VS2022 x64/ARM64 × Debug/Release 四个 preset（schema version 3）
@@ -501,11 +501,11 @@ struct RenderState {
 - **兼容模式：** `CompatFlag` 三种兼容标志，处理旧版系统 / 异常任务栏等环境问题
 - **诊断导出：** 收集系统版本、任务栏状态、配置、日志等运行时信息，一键导出为诊断报告，便于 Issue 排查
 
-### 3.15 进程监控与崩溃处理
+### 3.15 崩溃处理与消息窗口
 
-**文件：** `src/util/process_monitor.h/cpp`、`src/core/crash_handler.h/cpp`、`src/core/message_window.h/cpp`
+**文件：** `src/core/crash_handler.h/cpp`、`src/core/message_window.h/cpp`
 
-- **进程监控（遗留）：** `ProcessMonitor` 与 `WM_PROCESS_EXITED` 仍保留在源码中，但**当前 `main.cpp` 不再创建它**。托管模式下的退出由 Native Host 的 `shutdown` 指令驱动，独立模式由托盘/HTTP `shutdown` 驱动；不要按旧描述假设「宿主进程退出会自动联动」
+- **进程监控（已移除）：** 旧 `ProcessMonitor` 与 `WM_PROCESS_EXITED` 已从源码删除。托管模式下的退出由 Native Host 的 `shutdown` 指令驱动，独立模式由托盘/HTTP `shutdown` 驱动；不要按旧描述假设「宿主进程退出会自动联动」
 - **崩溃处理：** `crash_handler` 注册全局异常过滤器（`SetUnhandledExceptionFilter`），记录异常地址/代码并写日志
 - **消息窗口：** 隐式消息窗口（不可见）承载托盘回调与帧定时器，避免依赖主窗口消息
 - **单实例：** Named Mutex + 托管启动下的等待接管，见 3.18
@@ -657,7 +657,7 @@ struct RenderState {
 
 早期构建把依赖路径绑在开发者机器的环境变量和固定盘符上，换台机器就 configure 失败。现在的约定是：
 
-1. **单一准备入口**：`bootstrap.ps1` 复用/克隆 vcpkg → 按 commit 定位版本 → 从 `vcpkg.json`（经 `vcpkg_contract.ps1`）取包名并 `--classic` 安装 → 按契约模块的 12 文件清单校验 → 补 `git submodule update --init --recursive` → 把选定的根写进 `.vcpkgroot`（git 忽略）。
+1. **单一准备入口**：`bootstrap.ps1` 复用/克隆 vcpkg → 按 commit 定位版本 → 从 `vcpkg.json`（经 `vcpkg_contract.ps1`）取包名并 `--classic` 安装 → 按契约模块的 13 文件清单校验 → 补 `git submodule update --init --recursive` → 把选定的根写进 `.vcpkgroot`（git 忽略）。
 2. **四条链同源**：`bootstrap.ps1` 是唯一做「选根」决策的一方，把结果写进 `.vcpkgroot`；`build.cmd`、`CMakeLists.txt`、`check_build_env.ps1` 都只读 pin，不再各自重新决策。四条链解析的是同一个量 `installedDir = <root>\installed\<triplet>`。优先级：
    显式覆盖（`VCPKG_INSTALLED_DIR` env / `cmake -D...` / bootstrap 的 `-VcpkgRoot`）→ `.vcpkgroot` → `VCPKG_INSTALLATION_ROOT` / `VCPKG_ROOT` → `D:\vcpkg` / `C:\vcpkg`（旧环境兜底）。
    **pin 必须排在机器级环境变量之前**：否则 bootstrap 装进 A、构建却从环境变量指向的 B 取库，而自检还会误报通过。CI 也因此刻意不设 `VCPKG_INSTALLED_DIR`，让每次构建都在验证 pin 链路。
@@ -665,7 +665,7 @@ struct RenderState {
 4. **架构强绑定**：`CMakeLists.txt` 校验 `VCPKG_INSTALLED_DIR` 的最后一级目录必须等于目标 `VCPKG_TRIPLET`，禁止跨 triplet（含 `-142` 历史变体）fallback——ARM64 混入 x64 库往往到运行期才暴露为 `Bad Image`。
 5. **不走 `CMAKE_TOOLCHAIN_FILE`**：vcpkg 工具链会带来 MSVC 工具集不匹配的链接错误；项目改用 `find_library` / `find_path` 手写导入目标。`ixwebsocket` 的取值顺序是：`third_party/ixwebsocket`（git submodule，源码编译，CI 与本地一致）→ vcpkg `buildtrees` 源码 → 目标 triplet 下的预编译库。所以**优先源码、不是优先 vcpkg 预编译库**。
 6. **CRT 不入库**，见 5.5。
-7. **依赖数据与路径解析分离**：`vcpkg_contract.ps1` 只提供包名和必需文件清单，不参与选根。四条链保留各自的薄解析实现，是为了不让 `build.cmd` / `cmake configure` 为读一个路径额外起 PowerShell 进程；解析顺序的一致性靠独立的**本地**契约测试断言（不进 CI），而不是靠跨语言共享一份实现。
+7. **依赖数据与路径解析分离**：`vcpkg_contract.ps1` 只提供包名和必需文件清单，不参与选根。四条链保留各自的薄解析实现，是为了不让 `build.cmd` / `cmake configure` 为读一个路径额外起 PowerShell 进程；解析顺序的一致性靠 `check_build_env.ps1` 的只读自检与各链共享同一 `.vcpkgroot` pin 来保证，而不是靠跨语言共享一份实现。
 
 ### 5.3 常用命令（PowerShell）
 

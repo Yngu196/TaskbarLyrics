@@ -87,7 +87,7 @@ async function handleBackgroundMessage(message) {
 }
 
 // ── 断线重连：MV3 Service Worker 挂起会永久杀死 Port，桥接页存活时必须主动重连，
-//    否则 background 恢复后将一直查不到 Native Host，popup 永远显示"未授权" ──
+//    否则 background 恢复后将一直查不到 Native Host ──
 function scheduleReconnect() {
     if (reconnectTimer) return;
     const delay = Math.min(RECONNECT_BASE_DELAY_MS * Math.pow(2, reconnectAttempts), RECONNECT_MAX_DELAY_MS);

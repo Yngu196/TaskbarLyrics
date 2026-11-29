@@ -9,11 +9,13 @@
 // 实例，然后接收 content script 通过 window.postMessage 发来的 seek 请求，
 // 对“正在使用”的实例设置 currentTime，从而真正改变播放器的播放位置。
 //
-// 链路回执写入页面 localStorage（__tl_ack / __tl_bridge），便于从磁盘侧核查。
+// 诊断开关：排查 seek 问题时可在 DevTools 中设置 window.__tlDiagnostics = true。
+// 默认关闭，避免生产环境持续写 localStorage（含媒体 URL 片段）造成隐私与性能开销。
 (function () {
     'use strict';
 
     function mark(key, value) {
+        if (!window.__tlDiagnostics) return;
         try {
             // 附加窗口标识：主窗口与桌面歌词窗口共用一套 localStorage，
             // 不区分来源的话两个窗口的标记会互相覆盖，无法定位真正播放的实例
@@ -129,11 +131,9 @@
         var parts = [];
         for (var i = 0; i < instances.length && i < 4; i++) {
             var a = instances[i];
-            var src = '';
-            try { src = String(a.src || a.currentSrc || ''); } catch (e) {}
             parts.push('[' + i + '] dur=' + (isFinite(a.duration) ? Math.round(a.duration) : -1) +
                        ' paused=' + a.paused + ' ct=' + Math.round(a.currentTime) +
-                       ' rs=' + a.readyState + ' src=' + src.slice(-40));
+                       ' rs=' + a.readyState);
         }
         var domAudio = 0;
         try { domAudio = document.querySelectorAll('audio,video').length; } catch (e) {}
@@ -141,18 +141,17 @@
                (window.Audio === WrappedAudio) + '|' + parts.join(' ');
     }
 
-    // 持续上报所有媒体实例的实时状态（每秒一次），
-    // 便于在不触发任何操作时观察哪个实例真正在播放
+    // 持续上报所有媒体实例的实时状态（每秒一次），仅诊断开启时构造快照
     setInterval(function () {
-        mark('__tl_live', describeInstances() + '|t=' + Date.now());
+        if (window.__tlDiagnostics) mark('__tl_live', describeInstances() + '|t=' + Date.now());
     }, 1000);
 
-    // 捕获 media 元素数据事件：playing 状态变更时立即上报该窗口的实例快照，
-    // 便于区分“真正在出声的窗口”与“影子窗口”
+    // 捕获 media 元素播放事件：playing 状态变更时把实例纳入捕获范围（功能兜底）；
+    // 快照写入仅在诊断开启时进行
     try {
         document.addEventListener('playing', function (e) {
             if (instances.indexOf(e.target) < 0) instances.push(e.target);
-            mark('__tl_playing', describeInstances());
+            if (window.__tlDiagnostics) mark('__tl_playing', describeInstances());
         }, true);
     } catch (e) {}
 
