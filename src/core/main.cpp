@@ -533,8 +533,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR /*cmdLine*/, int /*nSho
 
     // ═══════ 第 4 阶段：业务逻辑循环 ═══════
     // 目的：处理消息和事件，直到应用关闭
-    // 使用 PeekMessageW 替代 GetMessageW，确保 app.running=false 后循环能立即退出，
-    // 不必等待下一条消息到达
+    // MsgWaitForMultipleObjects 在无消息时阻塞等待（而非 Sleep(1) 忙轮询），
+    // 消息到达或帧定时器超时即唤醒；app.running 由其它线程置 false 时最多等待一个帧间隔。
     MSG msg{};
     while (app.running) {
         if (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -545,8 +545,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR /*cmdLine*/, int /*nSho
             ::TranslateMessage(&msg);
             ::DispatchMessageW(&msg);
         } else {
-            // 无消息时短暂让出 CPU，防止忙等待
-            ::Sleep(1);
+            ::MsgWaitForMultipleObjects(0, nullptr, FALSE,
+                                        static_cast<DWORD>(std::max(intervalMs, 1)), QS_ALLINPUT);
         }
     }
     Log("[SHUTDOWN] Message loop ended\n");
