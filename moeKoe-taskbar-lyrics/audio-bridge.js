@@ -37,11 +37,18 @@
     }
 
     var instances = [];
+    // WeakSet 去重：替代各处 O(n) 的 indexOf，且不阻止页面回收媒体实例
+    var instanceSet = new WeakSet();
+    function trackInstance(a) {
+        if (!a || instanceSet.has(a)) return;
+        instanceSet.add(a);
+        instances.push(a);
+    }
     window.__taskbarLyricsAudioInstances = instances;
 
     function WrappedAudio(...args) {
         const audio = new NativeAudio(...args);
-        instances.push(audio);
+        trackInstance(audio);
         return audio;
     }
     WrappedAudio.prototype = NativeAudio.prototype;
@@ -62,7 +69,7 @@
     try {
         var nativePlay = HTMLMediaElement.prototype.play;
         HTMLMediaElement.prototype.play = function () {
-            if (instances.indexOf(this) < 0) instances.push(this);
+            trackInstance(this);
             return nativePlay.apply(this, arguments);
         };
     } catch (e) {}
@@ -72,7 +79,7 @@
     try {
         var nativeAdd = HTMLMediaElement.prototype.addEventListener;
         HTMLMediaElement.prototype.addEventListener = function () {
-            if (instances.indexOf(this) < 0) instances.push(this);
+            trackInstance(this);
             return nativeAdd.apply(this, arguments);
         };
     } catch (e) {}
@@ -88,13 +95,16 @@
                 enumerable: ctDesc.enumerable,
                 get: function () { return ctDesc.get.call(this); },
                 set: function (value) {
-                    if (instances.indexOf(this) < 0) instances.push(this);
-                    try {
-                        var stack = (new Error().stack || '').split('\n')[1] || '';
-                        ctWrites.push(Math.round(Number(value) * 10) / 10 + ' via ' + stack.trim().slice(0, 140));
-                        if (ctWrites.length > 6) ctWrites.shift();
-                        localStorage.setItem('__tl_ct', ctWrites.join(' || '));
-                    } catch (e) {}
+                    trackInstance(this);
+                    // 抓栈与写盘仅在诊断开启时执行；默认路径只做一次 WeakSet 查询
+                    if (window.__tlDiagnostics) {
+                        try {
+                            var stack = (new Error().stack || '').split('\n')[1] || '';
+                            ctWrites.push(Math.round(Number(value) * 10) / 10 + ' via ' + stack.trim().slice(0, 140));
+                            if (ctWrites.length > 6) ctWrites.shift();
+                            localStorage.setItem('__tl_ct', ctWrites.join(' || '));
+                        } catch (e) {}
+                    }
                     return ctDesc.set.call(this, value);
                 }
             });
@@ -150,7 +160,7 @@
     // 快照写入仅在诊断开启时进行
     try {
         document.addEventListener('playing', function (e) {
-            if (instances.indexOf(e.target) < 0) instances.push(e.target);
+            trackInstance(e.target);
             if (window.__tlDiagnostics) mark('__tl_playing', describeInstances());
         }, true);
     } catch (e) {}
@@ -162,7 +172,7 @@
         if (!data || data.channel !== 'taskbar-lyrics') return;
         if (data.type === 'ping') {
             ack({ type: 'bridge-ready' });
-            mark('__tl_inst', describeInstances());
+            if (window.__tlDiagnostics) mark('__tl_inst', describeInstances());
         }
     });
 
@@ -175,7 +185,7 @@
         if (!isFinite(target) || target < 0) return;
 
         var audio = pickAudio();
-        mark('__tl_inst', describeInstances());
+        if (window.__tlDiagnostics) mark('__tl_inst', describeInstances());
         if (!audio) {
             ack({ type: 'seek-ack', applied: -1, duration: -1, error: 'no-audio-instance' });
             return;
