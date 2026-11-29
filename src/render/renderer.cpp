@@ -545,9 +545,14 @@ void TaskbarRenderer::PresentToLayeredWindow() {
     const UINT srcStride = cbStride;
     const UINT rowBytes = (std::min)(dstStride, srcStride);
     auto* dst = static_cast<BYTE*>(presentBits_);
-    for (UINT y = 0; y < height_; ++y) {
-        memcpy(dst + static_cast<size_t>(y) * dstStride,
-               pData + static_cast<size_t>(y) * srcStride, rowBytes);
+    if (dstStride == srcStride && rowBytes == dstStride) {
+        // stride 一致时一次性拷贝，省去逐行 memcpy 的循环开销
+        memcpy(dst, pData, static_cast<size_t>(rowBytes) * height_);
+    } else {
+        for (UINT y = 0; y < height_; ++y) {
+            memcpy(dst + static_cast<size_t>(y) * dstStride,
+                   pData + static_cast<size_t>(y) * srcStride, rowBytes);
+        }
     }
 
     HDC hdcScreen = ::GetDC(nullptr);
