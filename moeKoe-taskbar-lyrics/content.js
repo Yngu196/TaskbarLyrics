@@ -109,8 +109,6 @@
         });
     } catch (e) {}
 
-    setInterval(readSeekRequest, 400);
-
     // 通道 C：直接轮询 EXE HTTP 服务器（兜底主通道，与启动方式无关）
     // 背景：EXE 的 Native Host stdout 事件只有在宿主托管启动时才接通，
     // 手动/独立启动的 EXE 实例事件会全部丢失（seek 表现为回跳）。
@@ -143,16 +141,31 @@
     } catch (e) {}
 
     function pollHttpSeek() {
-        if (/lyrics/.test(location.hash || '')) return;  // 桌面歌词窗口不参与
-        fetch(httpSeekUrl)
+        // 桌面歌词窗口不得抢走 read-once 的 pending seek（其 Audio 是影子实例）
+        if (/lyrics/.test(location.hash || '')) return;
+        var controller = null;
+        var timer = null;
+        try {
+            controller = new AbortController();
+            timer = setTimeout(function () { controller.abort(); }, 2000);
+        } catch (e) { controller = null; }
+        var opts = controller ? { signal: controller.signal } : undefined;
+        fetch(httpSeekUrl, opts)
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (d) {
                 if (!d || !d.pending) return;
                 mark('__tl_ch', 'http-poll');
                 applySeekRequest(d.position, d.duration);
             })
-            .catch(function () { /* EXE 未运行或端口未监听 */ });
+            .catch(function () { /* EXE 未运行、端口未监听或请求超时 */ })
+            .finally(function () { if (timer) clearTimeout(timer); });
     }
-    setInterval(pollHttpSeek, 500);
+
+    // 合并 storage / HTTP 两条兜底轮询为单一 500ms tick，
+    // 减少每页面每秒的异步操作次数；onChanged 仍作为低延迟补充
+    setInterval(function () {
+        readSeekRequest();
+        pollHttpSeek();
+    }, 500);
 
 })();
