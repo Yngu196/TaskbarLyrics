@@ -37,6 +37,27 @@ constexpr double kSeekSettleToleranceSec = 0.75;
 void LyricsParser::UpdateLyrics(const LyricsData& data) {
     std::lock_guard<std::mutex> lock(mutex_);
     lyrics_ = data;
+
+    // 纯音乐判定只随歌词内容变化：在这里算一次并缓存，
+    // 避免 GetCurrentRenderState() 每帧遍历全部歌词行做字符串查找
+    allInstrumental_ = false;
+    if (lyrics_.valid && !lyrics_.lines.empty()) {
+        bool hasNonEmptyLine = false;
+        bool allInstrumental = true;
+        for (const auto& line : lyrics_.lines) {
+            if (line.text.empty()) continue;
+            hasNonEmptyLine = true;
+            if (line.text.find("纯音乐") == std::string::npos &&
+                line.text.find("Instrumental") == std::string::npos &&
+                line.text.find("instrumental") == std::string::npos) {
+                allInstrumental = false;
+                break;
+            }
+        }
+        // 存在非空文本行且全部为纯音乐标记时才视为纯音乐；
+        // 全部文本为空（如仅字符时间轴）不应被误判
+        allInstrumental_ = allInstrumental && hasNonEmptyLine;
+    }
 }
 
 void LyricsParser::UpdatePlayerState(const PlayerState& state) {
@@ -213,27 +234,11 @@ RenderState LyricsParser::GetCurrentRenderState() const {
     }
     out.hasLyrics = true;
 
-    // 检测纯音乐标记：若所有非空歌词行均为纯音乐占位文本，
-    // 则视为无歌词，交由上层渲染频谱而非文字。
-    {
-        bool allInstrumental = true;
-        bool hasNonEmptyLine = false;
-        for (const auto& line : lyrics_.lines) {
-            if (line.text.empty()) continue;
-            hasNonEmptyLine = true;
-            if (line.text.find("纯音乐") == std::string::npos &&
-                line.text.find("Instrumental") == std::string::npos &&
-                line.text.find("instrumental") == std::string::npos) {
-                allInstrumental = false;
-                break;
-            }
-        }
-        // 只有"存在非空文本行且全部为纯音乐标记"时才视为纯音乐；
-        // 全部文本为空（例如仅字符时间轴的歌词行）不应被误判为无歌词
-        if (allInstrumental && hasNonEmptyLine) {
-            out.hasLyrics = false;
-            return out;
-        }
+    // 纯音乐判定已在 UpdateLyrics 时缓存；若是纯音乐则视为无歌词，
+    // 交由上层渲染频谱而非文字
+    if (allInstrumental_) {
+        out.hasLyrics = false;
+        return out;
     }
 
     const int idx = FindLineIndex(effectiveTime);

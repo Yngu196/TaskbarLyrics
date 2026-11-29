@@ -54,6 +54,10 @@ private:
     LyricsData            lyrics_;
     PlayerState           state_;
 
+    // 纯音乐判定缓存：只随歌词内容变化，在 UpdateLyrics 时计算一次，
+    // 避免 GetCurrentRenderState() 每帧（~60Hz）全量扫描所有歌词行
+    bool allInstrumental_{false};
+
     // 本地时钟死推算：记录收到 playerState 时的本地时间
     // 用于在 GetCurrentRenderState() 中推算播放进度，使逐字高亮平滑推进
     mutable double lastUpdateWallTime_{0.0};
