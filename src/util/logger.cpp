@@ -21,9 +21,13 @@ std::string              g_logPath;
 std::atomic<bool>        g_enabled{true};   // 默认开启，InitLogger 后由 config 覆盖
 std::atomic<LogLevel>    g_minLevel{LogLevel::Info};  // 默认输出 Info 及以上级别
 std::mutex g_logMutex;        // 线程安全：WebSocket 线程可能同时写日志
+FILE* g_logFile = nullptr;    // 常开句柄：避免每条日志 fopen/fclose 的系统调用开销
 
 // 日志轮转：超过此大小（字节）时备份旧日志
 constexpr long long MAX_LOG_SIZE = 5 * 1024 * 1024;  // 5 MB
+// 轮转检查降频：每若干次写入查一次文件大小，避免每条日志一次 GetFileAttributesExA
+constexpr unsigned ROTATE_CHECK_INTERVAL = 64;
+unsigned g_writesSinceRotateCheck = 0;
 
 void RotateLogIfNeeded() {
     // 检查当前日志文件大小
@@ -44,10 +48,14 @@ void RotateLogIfNeeded() {
     } else {
         backupPath += ".1";
     }
-    // 关闭当前文件（如果有的话）以便重命名 — 我们通过锁保证串行，直接重命名即可
+    // 轮转前必须关闭常开句柄，否则 Windows 上无法重命名正在写入的文件
+    if (g_logFile) {
+        std::fclose(g_logFile);
+        g_logFile = nullptr;
+    }
     if (!::MoveFileExA(g_logPath.c_str(), backupPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         // 此处已持有 g_logMutex，不能递归调用 Log()（会死锁），仅输出调试通道；
-        // 轮转失败时文件继续追加，下次写入会再次尝试轮转
+        // 轮转失败时下次写入会重新打开原文件并再次尝试轮转
         ::OutputDebugStringA("[MOEKOE] Log rotation failed\n");
     }
 }
@@ -66,18 +74,31 @@ void WriteTimestamp(FILE* f) {
                  st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
 }
 
+// 获取常开文件句柄；轮转检查降频到每 64 次写入一次
+// 调用方必须已持有 g_logMutex
+FILE* GetLogFile() {
+    if (++g_writesSinceRotateCheck >= ROTATE_CHECK_INTERVAL) {
+        g_writesSinceRotateCheck = 0;
+        // 先落盘再查文件大小，避免缓冲导致轮转判断滞后；每 64 次才执行一次
+        if (g_logFile) std::fflush(g_logFile);
+        RotateLogIfNeeded();
+    }
+    if (!g_logFile) {
+        g_logFile = fopen(g_logPath.c_str(), "a");
+    }
+    return g_logFile;
+}
+
 // 带级别前缀的内部写入：先输出时间戳 + 短前缀 [D]/[W]/[E]/[F]，再输出用户消息
 void WriteWithPrefix(const char* prefix, const char* fmt, va_list args) {
     if (!g_enabled.load(std::memory_order_relaxed) || g_logPath.empty()) return;
 
     std::lock_guard<std::mutex> lock(g_logMutex);
-    RotateLogIfNeeded();
-    FILE* f = fopen(g_logPath.c_str(), "a");
+    FILE* f = GetLogFile();
     if (!f) return;
     WriteTimestamp(f);
     fputs(prefix, f);
     vfprintf(f, fmt, args);
-    fclose(f);
 }
 
 } // namespace
@@ -119,15 +140,13 @@ void Log(const char* fmt, ...) {
         !ShouldOutput(LogLevel::Info)) return;
 
     std::lock_guard<std::mutex> lock(g_logMutex);
-    RotateLogIfNeeded();
-    FILE* f = fopen(g_logPath.c_str(), "a");
+    FILE* f = GetLogFile();
     if (!f) return;
     WriteTimestamp(f);
     va_list args;
     va_start(args, fmt);
     vfprintf(f, fmt, args);
     va_end(args);
-    fclose(f);
 }
 
 void Log(const std::string& msg) {
@@ -135,12 +154,10 @@ void Log(const std::string& msg) {
         !ShouldOutput(LogLevel::Info)) return;
 
     std::lock_guard<std::mutex> lock(g_logMutex);
-    RotateLogIfNeeded();
-    FILE* f = fopen(g_logPath.c_str(), "a");
+    FILE* f = GetLogFile();
     if (!f) return;
     WriteTimestamp(f);
     fprintf(f, "%s", msg.c_str());
-    fclose(f);
 }
 
 void LogWarn(const char* fmt, ...) {
