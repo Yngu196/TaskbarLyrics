@@ -111,15 +111,20 @@ void HttpServer::ServerLoop(int port) {
     // 限制请求体大小，防御异常大 payload（本机场景正常歌词数据远小于此）
     svr.set_payload_max_length(4 * 1024 * 1024); // 4 MB
 
+    // 端口在 ServerLoop 生命周期内不变：CORS/Origin 字符串只构造一次，
+    // 避免高频轮询端点（/ping、/seek/pending）每请求都做 to_string 与拼接
+    const std::string portStr = std::to_string(port);
+    const std::string origin = "http://127.0.0.1:" + portStr;
+    const std::string allowHeaders = std::string("Content-Type, ") + moekoe::constants::LOCAL_AUTH_HEADER_NAME;
+    const std::string originLocalhost = "http://localhost:" + portStr;
+
     // ===========================================
     // Middleware: CORS headers + auth check
     // ===========================================
-    svr.set_pre_routing_handler([this, port](const httplib::Request& req, httplib::Response& res) {
+    svr.set_pre_routing_handler([this, &origin, &allowHeaders, &originLocalhost](const httplib::Request& req, httplib::Response& res) {
         // CORS headers (localhost-only origin)
-        std::string origin = "http://127.0.0.1:" + std::to_string(port);
         res.set_header("Access-Control-Allow-Origin", origin.c_str());
         res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        std::string allowHeaders = std::string("Content-Type, ") + moekoe::constants::LOCAL_AUTH_HEADER_NAME;
         res.set_header("Access-Control-Allow-Headers", allowHeaders.c_str());
 
         // 免鉴权端点只允许本机页面、file://（Origin: null）与扩展页面访问。
@@ -129,8 +134,8 @@ void HttpServer::ServerLoop(int port) {
             originHeader == "null" ||
             originHeader.rfind("chrome-extension://", 0) == 0 ||
             originHeader.rfind("moz-extension://", 0) == 0 ||
-            originHeader == "http://127.0.0.1:" + std::to_string(port) ||
-            originHeader == "http://localhost:" + std::to_string(port);
+            originHeader == origin ||
+            originHeader == originLocalhost;
         const auto rejectForeignOrigin = [&](httplib::Response& res) -> bool {
             if (allowedOrigin) return false;
             res.status = 403;
