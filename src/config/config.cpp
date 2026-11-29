@@ -398,14 +398,19 @@ bool Config::Load() {
 
 bool Config::Save() const {
     const std::string path = GetConfigPath();
+    const json j = ToJson();
+    const std::string content = j.dump(2);
+
+    // 内容未变化则跳过写盘：托盘开关、拖动结束等交互可能重复调用 Save，
+    // 每次全量序列化 + WRITE_THROUGH 同步刷盘的开销没有必要
+    if (content == lastSavedJson_) return true;
+
     // 原子写入：先写 .tmp 再 MoveFileEx 替换，
     // 避免进程崩溃/断电时留下被截断损坏的 config.json
     const std::string tmpPath = path + ".tmp";
     std::ofstream out(tmpPath, std::ios::trunc);
     if (!out.is_open()) return false;
-
-    const json j = ToJson();
-    out << j.dump(2);
+    out << content;
     out.close();
     if (out.fail()) {
         moekoe::Log("[CONFIG] Write to tmp file failed: %s\n", tmpPath.c_str());
@@ -419,10 +424,11 @@ bool Config::Save() const {
                     ::GetLastError());
         std::ofstream outDirect(path, std::ios::trunc);
         if (!outDirect.is_open()) return false;
-        outDirect << j.dump(2);
+        outDirect << content;
         outDirect.close();
-        return !outDirect.fail();
+        if (outDirect.fail()) return false;
     }
+    lastSavedJson_ = content;
     return true;
 }
 

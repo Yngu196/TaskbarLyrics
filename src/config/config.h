@@ -148,7 +148,7 @@ public:
     // 加载配置文件（不存在时使用默认值并写盘）
     bool Load();
 
-    // 保存到磁盘
+    // 保存到磁盘（内容未变化时跳过写盘）
     bool Save() const;
 
     // ---- 开关 ----
@@ -213,6 +213,10 @@ private:
     PositionConfig   horizontalPosition_;
     PositionConfig   verticalPosition_;
     bool             activeVerticalProfile_{false};
+
+    // Save() 跳过内容未变化的写盘：记录上次成功保存的序列化结果。
+    // mutable 使 const 的 Save() 也能更新；不参与序列化。
+    mutable std::string lastSavedJson_;
 };
 
 } // namespace moekoe
