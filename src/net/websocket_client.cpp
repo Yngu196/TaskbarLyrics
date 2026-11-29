@@ -288,31 +288,38 @@ void WebSocketClient::DispatchWsMessage(const std::string& raw) {
         Log("Dispatch: no type field in message");
         return;
     }
-    const std::string type = j.value("type", "");
+    // 直接引用已解析的 JSON 字符串，避免每条消息拷贝 type；
+    // contains 已保证键存在，非字符串时用空串引用保持与 value() 相同的宽容行为
+    static const std::string emptyType;
+    const std::string& type = j["type"].is_string()
+        ? j["type"].get_ref<const std::string&>() : emptyType;
 
     if (type == "lyrics") {
         LyricsData data;
         // 实际格式: data = { currentSong, currentTime, duration, lyricsData: [...] }
         // lyricsData 可能是数组，也可能是 JSON 字符串化的数组
-        json lyricsArray = json::array();
+        // 用指针引用原数组，避免把整首歌词深拷贝进局部变量；
+        // parsedArray 承载字符串形式的解析结果，需与指针同作用域
+        json parsedArray;
+        const json* lyricsArray = nullptr;
         bool hasLD = false;
 
         if (j.contains("data") && j["data"].is_object() && j["data"].contains("lyricsData")) {
             const auto& ld = j["data"]["lyricsData"];
             if (ld.is_array()) {
-                lyricsArray = ld;
+                lyricsArray = &ld;
                 hasLD = true;
             } else if (ld.is_string()) {
-                std::string ldStr = ld.get<std::string>();
+                const std::string& ldStr = ld.get_ref<const std::string&>();
                 // 兼容：lyricsData 字符串可能是 JSON 字符串化的数组
                 // （不同 MoeKoeMusic 版本发送格式不同），也可能是 KuGou KRC 歌词文本。
                 // 先尝试按 JSON 数组解析，失败再走 KRC，避免真实歌词被丢弃导致显示频谱。
-                json maybeArray = json::parse(ldStr, nullptr, false);
-                if (!maybeArray.is_discarded() && maybeArray.is_array()) {
-                    lyricsArray = maybeArray;
+                parsedArray = json::parse(ldStr, nullptr, false);
+                if (!parsedArray.is_discarded() && parsedArray.is_array()) {
+                    lyricsArray = &parsedArray;
                     hasLD = true;
                     if (debugLog_) Log("[WS] lyricsData string parsed as JSON array, count=%zu\n",
-                                       lyricsArray.size());
+                                       lyricsArray->size());
                 } else {
                     data = ParseKrcString(ldStr);
                     hasLD = data.valid;
@@ -343,13 +350,15 @@ void WebSocketClient::DispatchWsMessage(const std::string& raw) {
                         st.songTitle = cs.get<std::string>();
                     } else if (cs.is_object()) {
                         // object 格式: {name, author, pic, ...}（MoeKoeMusic 使用 author）
-                        if (cs.contains("name") && cs["name"].is_string()) {
-                            st.songTitle = cs["name"].get<std::string>();
-                            st.songName = cs["name"].get<std::string>();
+                        auto nameIt = cs.find("name");
+                        if (nameIt != cs.end() && nameIt->is_string()) {
+                            st.songTitle = nameIt->get<std::string>();
+                            st.songName = st.songTitle;  // 一次提取，避免重复解析
                         }
                         for (const auto& key : {"artist", "author", "author_name", "singer", "singer_name"}) {
-                            if (cs.contains(key) && cs[key].is_string()) {
-                                st.artist = cs[key].get<std::string>();
+                            auto it = cs.find(key);
+                            if (it != cs.end() && it->is_string()) {
+                                st.artist = it->get<std::string>();
                                 if (!st.songTitle.empty()) {
                                     st.songTitle += " - " + st.artist;
                                 }
@@ -358,8 +367,9 @@ void WebSocketClient::DispatchWsMessage(const std::string& raw) {
                         }
                         // 提取专辑封面 URL（尝试已知字段名）
                         for (const auto& key : {"pic", "cover", "albumArt", "image", "poster", "img", "album_pic"}) {
-                            if (cs.contains(key) && cs[key].is_string()) {
-                                st.coverArtUrl = cs[key].get<std::string>();
+                            auto it = cs.find(key);
+                            if (it != cs.end() && it->is_string()) {
+                                st.coverArtUrl = it->get<std::string>();
                                 break;
                             }
                         }
@@ -370,7 +380,7 @@ void WebSocketClient::DispatchWsMessage(const std::string& raw) {
 
             // 只有 lyricsData 是数组格式时才解析 JSON 行
             // KRC 格式已经在上面 ParseKrc 中处理完毕，跳过此循环
-            for (const auto& lineJson : lyricsArray) {
+            for (const auto& lineJson : *lyricsArray) {
                 // 限制歌词总行数
                 if (data.lines.size() >= constants::MAX_LYRIC_LINES) break;
 
