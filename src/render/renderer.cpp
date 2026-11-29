@@ -18,7 +18,6 @@
 #pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "urlmon.lib")
 
 namespace moekoe {
 using renderer_utils::Utf8ToWide;
@@ -44,7 +43,7 @@ void CoverDownloadCtx::CancelAndJoin() {
     cancelRequested.store(true, std::memory_order_release);
     std::lock_guard<std::mutex> lock(workerMutex);
     if (worker.joinable()) {
-        // URLDownloadToFileW 通常会由 IBindStatusCallback 的 E_ABORT 退出；
+        // WinHTTP 下载在数据读取循环中检查 cancelRequested 退出；
         // 网络栈无响应时不能让渲染/退出线程无限等待。worker 的闭包持有
         // shared_ptr<CoverDownloadCtx>，因此超时 detach 后上下文仍安全存活。
         const DWORD waitResult = ::WaitForSingleObject(
@@ -432,7 +431,7 @@ void TaskbarRenderer::ApplySettings(const AppearanceConfig& s) {
 }
 
 void TaskbarRenderer::Shutdown() {
-    // 封面下载 worker 可能正在 URLMon 阻塞；先发取消并 join，
+    // 封面下载 worker 可能正在 WinHTTP 阻塞；先发取消并 join，
     // 确保 renderer 的共享上下文和 D2D 资源不会在后台线程之后失效。
     if (coverCtx_) coverCtx_->CancelAndJoin();
     ReleasePresentResources();
@@ -455,7 +454,7 @@ void TaskbarRenderer::Shutdown() {
     blurredBgBitmapW_ = 0.0f;
     cachedCoverUrl_.clear();       // 清除 URL 缓存，避免重建后误判无需下载
     coverCtx_->coverLoadInProgress.store(false, std::memory_order_release);
-    // 不复位取消标志或代际编号：若 URLMon 在超时后仍滞留，旧 worker 必须
+    // 不复位取消标志或代际编号：若 WinHTTP 在超时后仍滞留，旧 worker 必须
     // 永远保持可取消且其结果不能与重建后的新下载使用相同代际。
     coverCtx_->coverDownloadGen.fetch_add(1, std::memory_order_acq_rel);
     {

@@ -6,7 +6,9 @@
 #include "util/logger.h"
 #include "util/math_utils.h"
 
-#include <urlmon.h>
+#include <winhttp.h>
+#pragma comment(lib, "winhttp.lib")
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -17,51 +19,87 @@ namespace moekoe {
 
 namespace {
 
-// URLMon 下载回调：允许渲染器在切歌/退出时中止正在进行的下载。
-class CoverDownloadCallback final : public IBindStatusCallback {
-public:
-    explicit CoverDownloadCallback(std::atomic<bool>* cancel) : cancel_(cancel) {}
-    virtual ~CoverDownloadCallback() = default;
+// 封面下载上限：超过此大小的响应直接拒绝，避免分配失控
+constexpr DWORD kMaxCoverBytes = 8 * 1024 * 1024;
 
-    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(::InterlockedIncrement(&refs_)); }
-    ULONG STDMETHODCALLTYPE Release() override {
-        const ULONG refs = static_cast<ULONG>(::InterlockedDecrement(&refs_));
-        if (refs == 0) delete this;
-        return refs;
+// 用 WinHTTP 直接下载到内存，取消标志在每个读取块检查。
+// 返回是否成功；数据通过 out 参数移出。
+bool DownloadCoverToMemory(const std::string& url,
+                           const std::atomic<bool>& cancel,
+                           std::vector<uint8_t>& out) {
+    std::wstring wUrl(url.begin(), url.end());
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t scheme[16]{}, host[256]{}, path[2048]{};
+    uc.lpszScheme = scheme; uc.dwSchemeLength = _countof(scheme);
+    uc.lpszHostName = host; uc.dwHostNameLength = _countof(host);
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = _countof(path);
+    if (!::WinHttpCrackUrl(wUrl.c_str(), 0, 0, &uc)) return false;
+    if (uc.nScheme != INTERNET_SCHEME_HTTP && uc.nScheme != INTERNET_SCHEME_HTTPS) return false;
+
+    HINTERNET session = ::WinHttpOpen(L"MoeKoeTaskbarLyrics/1.0",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) return false;
+    HINTERNET connect = ::WinHttpConnect(session, host, uc.nPort, 0);
+    if (!connect) { ::WinHttpCloseHandle(session); return false; }
+
+    std::wstring requestPath(path);
+    if (uc.lpszExtraInfo && uc.dwExtraInfoLength > 0) {
+        requestPath.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     }
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
-        if (!out) return E_POINTER;
-        if (riid == IID_IUnknown || riid == IID_IBindStatusCallback) {
-            *out = static_cast<IBindStatusCallback*>(this);
-            AddRef();
-            return S_OK;
+    HINTERNET request = ::WinHttpOpenRequest(connect, L"GET", requestPath.c_str(),
+        nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+        uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    if (!request) {
+        ::WinHttpCloseHandle(connect); ::WinHttpCloseHandle(session); return false;
+    }
+
+    bool ok = false;
+    do {
+        if (!::WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                  WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) break;
+        if (!::WinHttpReceiveResponse(request, nullptr)) break;
+
+        DWORD status = 0;
+        DWORD bufSize = sizeof(status);
+        if (!::WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                   WINHTTP_HEADER_NAME_BY_INDEX, &status, &bufSize, WINHTTP_NO_HEADER_INDEX)) break;
+        if (status != 200) break;
+
+        DWORD contentLen = 0;
+        bufSize = sizeof(contentLen);
+        if (::WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                                  WINHTTP_HEADER_NAME_BY_INDEX, &contentLen, &bufSize, WINHTTP_NO_HEADER_INDEX) &&
+            contentLen > kMaxCoverBytes) break;
+
+        std::vector<uint8_t> data;
+        if (contentLen > 0) data.reserve(contentLen);
+        DWORD totalRead = 0;
+        for (;;) {
+            if (cancel.load(std::memory_order_acquire)) break;
+            DWORD available = 0;
+            if (!::WinHttpQueryDataAvailable(request, &available) || available == 0) break;
+            if (totalRead + available > kMaxCoverBytes) { available = kMaxCoverBytes - totalRead; }
+            const size_t oldSize = data.size();
+            data.resize(oldSize + available);
+            DWORD read = 0;
+            if (!::WinHttpReadData(request, data.data() + oldSize, available, &read)) {
+                data.resize(oldSize);
+                break;
+            }
+            data.resize(oldSize + read);
+            totalRead += read;
+            if (read == 0) break;
         }
-        *out = nullptr;
-        return E_NOINTERFACE;
-    }
-    HRESULT STDMETHODCALLTYPE OnStartBinding(DWORD, IBinding*) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE GetPriority(LONG* priority) override {
-        if (!priority) return E_POINTER;
-        *priority = THREAD_PRIORITY_NORMAL;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE OnLowResource(DWORD) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnProgress(ULONG, ULONG, ULONG, LPCWSTR) override {
-        return cancel_ && cancel_->load(std::memory_order_acquire) ? E_ABORT : S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE OnStopBinding(HRESULT, LPCWSTR) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE GetBindInfo(DWORD* bindFlags, BINDINFO* bindInfo) override {
-        if (!bindFlags || !bindInfo) return E_POINTER;
-        *bindFlags = BINDF_PULLDATA | BINDF_ASYNCHRONOUS;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE OnDataAvailable(DWORD, DWORD, FORMATETC*, STGMEDIUM*) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnObjectAvailable(REFIID, IUnknown*) override { return S_OK; }
+        if (cancel.load(std::memory_order_acquire)) break;
+        if (!data.empty()) { out = std::move(data); ok = true; }
+    } while (false);
 
-private:
-    std::atomic<bool>* cancel_;
-    LONG refs_{1};
-};
+    ::WinHttpCloseHandle(request);
+    ::WinHttpCloseHandle(connect);
+    ::WinHttpCloseHandle(session);
+    return ok;
+}
 
 } // namespace
 
@@ -380,55 +418,26 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
                     ctx->coverLoadInProgress.store(false, std::memory_order_release);
                 }
             };
-            // 下载到临时文件，然后读入内存立即删除（避免磁盘持久化）
-            wchar_t tempPath[MAX_PATH] = {0};
-            ::GetTempPathW(MAX_PATH, tempPath);
-            wchar_t tempFile[MAX_PATH] = {0};
-            if (!::GetTempFileNameW(tempPath, L"mkl_", 0, tempFile)) {
-                finishIfCurrent();
-                return;
-            }
-
-            std::wstring wUrl(targetUrl.begin(), targetUrl.end());
-            auto* callback = new (std::nothrow) CoverDownloadCallback(&ctx->cancelRequested);
-            HRESULT hr = callback
-                ? ::URLDownloadToFileW(nullptr, wUrl.c_str(), tempFile, 0, callback)
-                : E_OUTOFMEMORY;
-            if (callback) callback->Release();
+            // 直接下载到内存，无临时文件与磁盘 IO
+            std::vector<uint8_t> data;
+            const bool ok = DownloadCoverToMemory(targetUrl, ctx->cancelRequested, data);
 
             // 代际校验：若期间又切歌（gen != ctx->coverDownloadGen），丢弃过期下载结果
             int curGen = ctx->coverDownloadGen.load(std::memory_order_relaxed);
-            if (gen != curGen || ctx->cancelRequested.load(std::memory_order_acquire)) {
-                ::DeleteFileW(tempFile);
+            if (gen != curGen) {
                 finishIfCurrent();
-                if (debugLog) Log("[COVER] Cancel/discard download (gen=%d, cur=%d)\n", gen, curGen);
+                if (debugLog) Log("[COVER] Discard stale download (gen=%d, cur=%d)\n", gen, curGen);
                 return;
             }
 
-            if (SUCCEEDED(hr)) {
-                // 读入内存
-                HANDLE hFile = ::CreateFileW(tempFile, GENERIC_READ, FILE_SHARE_READ,
-                                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (hFile != INVALID_HANDLE_VALUE) {
-                    DWORD fileSize = ::GetFileSize(hFile, nullptr);
-                    if (fileSize > 0 && fileSize < 8 * 1024 * 1024) {  // 拒绝 > 8MB 的图片
-                        std::vector<uint8_t> data(fileSize);
-                        DWORD bytesRead = 0;
-                        if (::ReadFile(hFile, data.data(), fileSize, &bytesRead, nullptr) && bytesRead == fileSize) {
-                            // 通过无锁队列将封面数据发送给渲染线程（move 语义，零拷贝）
-                            ctx->pendingCoverQueue.enqueue(std::move(data));
-                        }
-                    }
-                    ::CloseHandle(hFile);
-                }
-                ::DeleteFileW(tempFile);
-            } else {
-                ::DeleteFileW(tempFile);
+            if (ok && !data.empty()) {
+                // 通过无锁队列将封面数据发送给渲染线程（move 语义，零拷贝）
+                ctx->pendingCoverQueue.enqueue(std::move(data));
             }
 
             finishIfCurrent();
             if (debugLog) Log("[COVER] Download %s, url='%.60s'\n",
-                SUCCEEDED(hr) ? "OK" : "FAIL", targetUrl.c_str());
+                ok ? "OK" : "FAIL", targetUrl.c_str());
         });
         {
             std::lock_guard<std::mutex> lock(coverCtx_->workerMutex);
