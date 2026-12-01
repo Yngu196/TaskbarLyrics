@@ -39,6 +39,10 @@ struct AppearanceConfig {
     // 显示模式: "karaoke" (默认,现有单行卡拉OK) | "card" (卡片样式)
     std::string displayMode{"karaoke"};
 
+    // 任务栏模式: "attach"=吸附(默认,原有顶层分层窗口)
+    //             | "embed"=嵌入(Shell_TrayWnd 子窗口 + DirectComposition)
+    std::string taskbarMode{"attach"};
+
     // 卡片模式专用字号（与 font_size 独立）
     int         cardFontSizeCurrent{18};   // 当前行字号（卡片模式）
     int         cardFontSizeNext{14};      // 下一行字号（卡片模式）

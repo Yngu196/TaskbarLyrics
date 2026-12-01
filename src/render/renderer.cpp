@@ -103,6 +103,14 @@ bool TaskbarRenderer::Initialize(HWND hwnd) {
         reinterpret_cast<IUnknown**>(dwriteFactory_.GetAddressOf()));
     if (FAILED(hr)) return false;
 
+    // 嵌入模式的子窗口没有 WS_EX_LAYERED，不能 UpdateLayeredWindow。
+    const LONG_PTR exStyle = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    useComposition_ = (exStyle & WS_EX_LAYERED) == 0;
+    if (useComposition_) {
+        composition_.reset(new CompositionSurface());
+        if (!composition_->Initialize(d2dFactory_.Get(), hwnd_, width_, height_)) return false;
+    }
+
     CreateRenderTarget();
 
     // 创建画刷（与 Resize / 设备丢失恢复共用同一套重建逻辑）
@@ -275,24 +283,23 @@ void TaskbarRenderer::CreateRenderTarget() {
     coverClipGeo_.Reset();
     cachedCoverSize_ = -1.0f;
 
-    HRESULT hr = wicFactory_->CreateBitmap(
-        std::max<UINT>(1, width_), std::max<UINT>(1, height_),
-        GUID_WICPixelFormat32bppPBGRA,
-        WICBitmapCacheOnDemand,
-        wicBitmap_.GetAddressOf());
-    if (FAILED(hr)) return;
-
-    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-        D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
-                          D2D1_ALPHA_MODE_PREMULTIPLIED));
-    hr = d2dFactory_->CreateWicBitmapRenderTarget(
-        wicBitmap_.Get(), props,
-        reinterpret_cast<ID2D1RenderTarget**>(renderTarget_.GetAddressOf()));
-    if (SUCCEEDED(hr)) {
-        // 不设置自定义 DPI：保持默认 96 DPI，使 1 DIP = 1 物理像素。
-        // 这确保布局矩形中的 width_/height_（物理像素）直接对应 DIP 坐标。
-        // 字体大小在 CreateTextFormat 时手动乘以 dpiScale 以实现 DPI 缩放。
+    if (useComposition_) {
+        if (!composition_ || !composition_->Recreate(width_, height_)) return;
+        renderTarget_ = composition_->RenderTarget();
+    } else {
+        wicBitmap_.Reset();
+        HRESULT hr = wicFactory_->CreateBitmap(
+            std::max<UINT>(1, width_), std::max<UINT>(1, height_),
+            GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnDemand,
+            wicBitmap_.GetAddressOf());
+        if (FAILED(hr)) return;
+        const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        hr = d2dFactory_->CreateWicBitmapRenderTarget(
+            wicBitmap_.Get(), props,
+            reinterpret_cast<ID2D1RenderTarget**>(renderTarget_.GetAddressOf()));
+        if (FAILED(hr)) return;
     }
 }
 
@@ -487,6 +494,7 @@ void TaskbarRenderer::Shutdown() {
     textFormat_.Reset();
     btnFormat_.Reset();   // 控制按钮文字格式同样要释放，否则每次设置应用周期泄漏一个 IDWriteTextFormat
     renderTarget_.Reset();
+    composition_.reset();
     wicBitmap_.Reset();
     dwriteFactory_.Reset();
     wicFactory_.Reset();
@@ -499,7 +507,7 @@ void TaskbarRenderer::Resize(UINT width, UINT height, UINT dpi) {
     width_  = width;
     height_ = height;
     dpi_    = dpi;
-    ReleasePresentResources();
+    if (!useComposition_) ReleasePresentResources();
     CreateRenderTarget();
     RecreateBrushes();
     // 重建按钮文字格式（高度可能变化）
@@ -517,6 +525,15 @@ void TaskbarRenderer::Resize(UINT width, UINT height, UINT dpi) {
             btnFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             btnFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
+    }
+}
+
+void TaskbarRenderer::PresentFrame() {
+    if (!hwnd_ || !::IsWindowVisible(hwnd_)) return;
+    if (useComposition_) {
+        if (!composition_ || !composition_->Present()) CreateRenderTarget();
+    } else {
+        PresentToLayeredWindow();
     }
 }
 
@@ -1091,7 +1108,7 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
     HRESULT hr = renderTarget_->EndDraw();
 
     if (SUCCEEDED(hr)) {
-        PresentToLayeredWindow();
+        PresentFrame();
     } else if (hr == D2DERR_RECREATE_TARGET) {
         // 设备丢失：CreateRenderTarget 只重建 WIC 位图/渲染目标/封面缓存，
         // 画刷等 RT 依赖资源也必须用新目标重建，否则后续每帧继续绘制失败

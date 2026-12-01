@@ -376,6 +376,7 @@ list(APPEND HEADERS
 # render/: 渲染引擎 — D2D/DWrite 管线、特效、频谱采集
 list(APPEND SOURCES
     src/render/renderer.cpp
+    src/render/composition_surface.cpp
     src/render/lyric_renderer.cpp
     src/render/card_renderer.cpp
     src/render/media_card_renderer.cpp
@@ -385,6 +386,7 @@ list(APPEND SOURCES
 )
 list(APPEND HEADERS
     src/render/renderer.h
+    src/render/composition_surface.h
     src/render/renderer_utils.h
     src/render/media_card_layout.h
     src/render/spectrum_capture.h
@@ -393,6 +395,7 @@ list(APPEND HEADERS
 # taskbar/: 任务栏窗口 — 嵌入、定位、全屏检测、Shell 伴侣、多任务栏选择
 list(APPEND SOURCES
     src/taskbar/taskbar_window.cpp
+    src/taskbar/window_attachment.cpp
     src/taskbar/media_card_window.cpp
     src/taskbar/taskbar_embedder.cpp
     src/taskbar/taskbar_geometry.cpp
@@ -402,6 +405,7 @@ list(APPEND SOURCES
 )
 list(APPEND HEADERS
     src/taskbar/taskbar_window.h
+    src/taskbar/window_attachment.h
     src/taskbar/media_card_window.h
     src/taskbar/taskbar_embedder.h
     src/taskbar/taskbar_geometry.h
@@ -462,6 +466,9 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Threads::Threads
     d2d1
     dwrite
+    d3d11
+    dxgi
+    dcomp
     windowscodecs
     gdi32
     shell32

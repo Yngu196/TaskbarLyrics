@@ -22,6 +22,7 @@
     "cover_offset_x": -6,
     "cover_size": 33,
     "display_mode": "karaoke",
+    "taskbar_mode": "attach",
     "display_selection_mode": "manual",
     "enable_cover": true,
     "enable_karaoke": true,

@@ -180,6 +180,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR /*cmdLine*/, int /*nSho
     auto& tray = *app.tray;
     tray.Initialize(hInstance, hMsgWnd);
     tray.SetMenuCheckedAutoStart(config.IsAutoStart());
+    tray.SetTaskbarMode(config.Appearance().taskbarMode);
 
     // 6.5) 兼容模式检测：第三方 Shell 修改工具可能导致定位异常
     const unsigned compatFlags = DetectCompatMode();
@@ -217,6 +218,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR /*cmdLine*/, int /*nSho
     // 8) 创建嵌入任务栏的歌词窗口
     app.taskbarWindow = std::make_unique<TaskbarWindow>();
     auto& taskbarWindow = *app.taskbarWindow;
+    taskbarWindow.SetTaskbarMode(config.Appearance().taskbarMode);
     taskbarWindow.GetCompanion().SetCompatFlags(compatFlags);
     if (!taskbarWindow.Create(hInstance, hTaskbar)) {
         ::MessageBoxW(nullptr,

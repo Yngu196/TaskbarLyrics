@@ -60,9 +60,10 @@ bool TaskbarWindow::Create(HINSTANCE hInstance, HWND hParent) {
     wc.lpszClassName = kWindowClass;
     ::RegisterClassExW(&wc);
 
-    // 3) 创建独立浮动窗口 (不嵌入任务栏)
-    const DWORD exStyle = WS_EX_NOACTIVATE |
-                          WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+    // 3) 创建窗口：吸附模式保留分层顶层窗口；嵌入模式使用无重定向位图的子窗口。
+    const DWORD exStyle = IsEmbeddedMode()
+        ? (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP)
+        : (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED);
     const DWORD style   = WS_POPUP;
 
     hwnd_ = ::CreateWindowExW(
@@ -71,14 +72,24 @@ bool TaskbarWindow::Create(HINSTANCE hInstance, HWND hParent) {
         L"",
         style,
         0, 0, 0, 0,
-        nullptr,         // 无父窗口 - 独立浮动
+        nullptr,
         nullptr,
         hInstance,
         this);
     if (!hwnd_) return false;
 
-    // 设为 Shell_TrayWnd 的 owned window
-    ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hTaskbar));
+    companion_.SetEmbeddedMode(IsEmbeddedMode());
+
+    if (IsEmbeddedMode()) {
+        // 启动阶段 Explorer 可能尚未就绪，失败时由定时器 7 重试。
+        if (!AttachToTaskbar(hTaskbar)) {
+            LogWarn("[TASKBAR-WND] initial taskbar attach failed, retrying\n");
+            ::SetTimer(hwnd_, 7, 250, nullptr);
+        }
+    } else {
+        // 吸附模式：设为 Shell_TrayWnd 的 owned window
+        ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hTaskbar));
+    }
 
     // 4) 初始化 ShellCompanion（UIA、WinEvent 钩子）
     companion_.Initialize(hTaskbar, hwnd_);
@@ -103,21 +114,61 @@ bool TaskbarWindow::Create(HINSTANCE hInstance, HWND hParent) {
     return true;
 }
 
+void TaskbarWindow::SetTaskbarMode(const std::string& mode) {
+    taskbarMode_ = (mode == "embed") ? "embed" : "attach";
+    if (!created_ || !hwnd_ || !::IsWindow(hwnd_)) return;
+
+    const bool embed = IsEmbeddedMode();
+    LONG_PTR exStyle = ::GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+    if (embed) {
+        exStyle = (exStyle & ~static_cast<LONG_PTR>(WS_EX_LAYERED)) |
+                  static_cast<LONG_PTR>(WS_EX_NOREDIRECTIONBITMAP);
+        if (!attachment_.IsEmbedded()) {
+            HWND hTaskbar = companion_.GetTaskbarHandle();
+            if (!hTaskbar || !::IsWindow(hTaskbar)) hTaskbar = ShellCompanion::FindTaskbarHandle();
+            if (!AttachToTaskbar(hTaskbar)) return;
+        }
+    } else {
+        exStyle = (exStyle & ~static_cast<LONG_PTR>(WS_EX_NOREDIRECTIONBITMAP)) |
+                  static_cast<LONG_PTR>(WS_EX_LAYERED);
+        if (attachment_.IsEmbedded()) attachment_.Detach(hwnd_);
+        HWND hTaskbar = companion_.GetTaskbarHandle();
+        if (hTaskbar && ::IsWindow(hTaskbar)) {
+            ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hTaskbar));
+        }
+    }
+    ::SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, exStyle);
+    ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    companion_.SetEmbeddedMode(embed);
+    InvalidatePositionCache();
+    Reposition();
+}
+
 void TaskbarWindow::Destroy() {
     companion_.Shutdown();
-    if (hwnd_) {
-        // 停止 Explorer 重启监测定时器
+    if (hwnd_ && ::IsWindow(hwnd_)) {
         ::KillTimer(hwnd_, 5);
-        // 停止遮挡守护定时器
         ::KillTimer(hwnd_, 6);
-        // 先解除与任务栏的父子关系，避免 DestroyWindow 影响任务栏
-        ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, 0);
-        // 先隐藏窗口，避免销毁过程中闪烁
+        ::KillTimer(hwnd_, 7);
+        if (IsEmbeddedMode()) {
+            attachment_.Detach(hwnd_);
+        } else {
+            ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, 0);
+        }
         ::ShowWindow(hwnd_, SW_HIDE);
         ::DestroyWindow(hwnd_);
-        hwnd_ = nullptr;
     }
+    hwnd_ = nullptr;
     created_ = false;
+}
+
+bool TaskbarWindow::AttachToTaskbar(HWND hTaskbar) {
+    if (!hwnd_ || !::IsWindow(hwnd_) || !hTaskbar || !::IsWindow(hTaskbar)) return false;
+    if (!attachment_.Attach(hwnd_, hTaskbar)) return false;
+    lastPosRect_ = {-1, -1, -1, -1};
+    lastPosition_ = companion_.GetTaskbarInfo().position;
+    return true;
 }
 
 // ═════════════════════════════════════════
@@ -276,10 +327,8 @@ void TaskbarWindow::EnsureUncovered() {
     if (lastCoverRaiseTick_ != 0 && now - lastCoverRaiseTick_ < 1500) return;
     lastCoverRaiseTick_ = now;
 
-    // 桌面整理类工具会把自身窗口插到任务栏所在的 Z 组之上，导致 owned 窗口被盖住。
-    // 这里把歌词窗口提升到 topmost 组最前，重新回到任务栏上方；
-    // 开始菜单等外壳窗口在激活时仍会重新升到我们之上，交互不受影响。
-    ::SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+    // 嵌入模式只需在任务栏子窗口中置前；吸附模式沿用原有 topmost 提升。
+    ::SetWindowPos(hwnd_, IsEmbeddedMode() ? HWND_TOP : HWND_TOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 
     // 校验提升是否奏效，便于判断对方是否同样强制置顶
@@ -321,8 +370,11 @@ void TaskbarWindow::UpdateTaskbarSelection() {
 
     Log("[TASKBAR-WND] switch bound taskbar %p -> %p\n", cur, target);
 
-    // 更新 owned 窗口关系（Z-order 跟随新任务栏）
-    ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(target));
+    if (IsEmbeddedMode()) {
+        if (!AttachToTaskbar(target)) return;
+    } else {
+        ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(target));
+    }
 
     // 复用 Explorer 重启恢复路径：更新句柄 / 重检测方位 / 重装 WinEvent 钩子 / 重置稳定跟踪
     companion_.Rebind(target, hwnd_);
@@ -544,6 +596,9 @@ LRESULT CALLBACK TaskbarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     if (!self) return ::DefWindowProcW(hwnd, msg, wParam, lParam);
 
     switch (msg) {
+    case WM_NCHITTEST:
+        // 子窗口透明区域也需要接收鼠标消息；吸附模式沿用默认命中测试。
+        return self->IsEmbeddedMode() ? HTCLIENT : ::DefWindowProcW(hwnd, msg, wParam, lParam);
     case WM_MOUSEMOVE: {
         if (self->fullyLocked_) return 0;
 
@@ -604,6 +659,7 @@ LRESULT CALLBACK TaskbarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             self->dragStartWinPos_.x = newWx;
             self->dragStartWinPos_.y = newWy;
 
+            if (self->IsEmbeddedMode()) MapScreenToParent(hwnd, newWx, newWy);
             ::SetWindowPos(hwnd, nullptr, newWx, newWy, 0, 0,
                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
@@ -732,8 +788,12 @@ LRESULT CALLBACK TaskbarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             self->selector_.Reset();
             HWND hNewTaskbar = ShellCompanion::FindTaskbarHandle();
             if (hNewTaskbar && hNewTaskbar != self->companion_.GetTaskbarHandle()) {
-                ::SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hNewTaskbar));
-                self->companion_.RefreshTaskbarHandle(hNewTaskbar);
+                const bool rebound = self->IsEmbeddedMode()
+                    ? self->AttachToTaskbar(hNewTaskbar) : true;
+                if (rebound && !self->IsEmbeddedMode()) {
+                    ::SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hNewTaskbar));
+                }
+                if (rebound) self->companion_.RefreshTaskbarHandle(hNewTaskbar);
             }
             self->InvalidatePositionCache();
             self->InternalPosition();
@@ -786,7 +846,13 @@ LRESULT CALLBACK TaskbarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 // Explorer 重启后任务栏集合重建，强制选择器重新枚举
                 self->selector_.Reset();
                 // 重新绑定
-                ::SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hNewTaskbar));
+                bool rebound = true;
+                if (self->IsEmbeddedMode()) {
+                    rebound = self->AttachToTaskbar(hNewTaskbar);
+                } else {
+                    ::SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hNewTaskbar));
+                }
+                if (!rebound) return 0;
                 self->companion_.Rebind(hNewTaskbar, hwnd);
                 // 重置位置缓存和方位，重新定位
                 self->lastPosRect_ = {-1, -1, -1, -1};
@@ -800,6 +866,16 @@ LRESULT CALLBACK TaskbarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         } else if (wParam == 6 && self) {
             // 遮挡守护：桌面整理等第三方窗口交互后可能把歌词窗口盖住
             self->EnsureUncovered();
+        } else if (wParam == 7 && self) {
+            // 嵌入模式的延迟附着重试
+            HWND hTarget = self->companion_.GetTaskbarHandle();
+            if (!hTarget || !::IsWindow(hTarget)) hTarget = ShellCompanion::FindTaskbarHandle();
+            if (hTarget && self->AttachToTaskbar(hTarget)) {
+                ::KillTimer(hwnd, 7);
+                self->companion_.Rebind(hTarget, hwnd);
+                self->InvalidatePositionCache();
+                self->InternalPosition();
+            }
         }
         return 0;
     case TaskbarWindow::WM_DELAYED_REPOSITION:

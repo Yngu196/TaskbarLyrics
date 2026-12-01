@@ -48,6 +48,9 @@ void Config::NormalizeValues() {
     }
     appearance_.windowWidthOverride = std::clamp(
         appearance_.windowWidthOverride, 0, constants::WINDOW_WIDTH_OVERRIDE_MAX_DP);
+    if (appearance_.taskbarMode != "embed") {
+        appearance_.taskbarMode = "attach";
+    }
     appearance_.spectrumDbFloor = std::clamp(appearance_.spectrumDbFloor, -120.0f, -1.0f);
     appearance_.spectrumDbCeil = std::clamp(appearance_.spectrumDbCeil, -120.0f, 0.0f);
     if (appearance_.spectrumDbFloor >= appearance_.spectrumDbCeil) {
@@ -174,6 +177,7 @@ json Config::ToJson() const {
         {"card_translation_mode", appearance_.cardTranslationMode},
         {"enable_marquee",     appearance_.enableMarquee},
         {"display_mode",       appearance_.displayMode},
+        {"taskbar_mode",       appearance_.taskbarMode},
         {"card_font_size_current", appearance_.cardFontSizeCurrent},
         {"card_font_size_next",    appearance_.cardFontSizeNext},
         {"card_font_family",       appearance_.cardFontFamily},
@@ -252,6 +256,7 @@ void Config::FromJson(const json& j, bool includePosition) {
         appearance_.cardTranslationMode = a.value("card_translation_mode", appearance_.cardTranslationMode);
         appearance_.enableMarquee     = a.value("enable_marquee",    appearance_.enableMarquee);
         appearance_.displayMode       = a.value("display_mode",      appearance_.displayMode);
+        appearance_.taskbarMode       = a.value("taskbar_mode",      appearance_.taskbarMode);
         appearance_.cardFontSizeCurrent = a.value("card_font_size_current", appearance_.cardFontSizeCurrent);
         appearance_.cardFontSizeNext    = a.value("card_font_size_next",    appearance_.cardFontSizeNext);
         appearance_.cardFontFamily      = a.value("card_font_family",      appearance_.cardFontFamily);

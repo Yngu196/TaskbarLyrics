@@ -819,6 +819,7 @@ void WindowPage::UpdateVisibility(const std::string& selectionMode) {
 
 void BehaviorPage::BuildContent(const moekoe::Config& cfg) {
     const auto& adv = cfg.Advanced();
+    const auto& app = cfg.Appearance();
 
     AddSection(*this, "启动");
     {
@@ -840,11 +841,20 @@ void BehaviorPage::BuildContent(const moekoe::Config& cfg) {
         AddGroupRow(*g, "歌词显示模式",
                     "与任务栏绑定：全屏或任务栏自动隐藏时歌词跟随隐藏；始终置顶：歌词保持最后可见位置继续显示",
                     L"\uE73F", std::move(cb));
+
+        auto modeCb = std::make_unique<ComboBox>();
+        modeCb->id = "taskbarMode";
+        modeCb->items = {"嵌入任务栏", "吸附任务栏"};
+        modeCb->selectedIndex = (app.taskbarMode == "embed") ? 0 : 1;
+        AddGroupRow(*g, "任务栏模式",
+                    "嵌入：作为任务栏子窗口显示；吸附：保留原有顶层分层窗口，贴在任务栏上",
+                    L"\uE73F", std::move(modeCb));
     }
 }
 
 void BehaviorPage::CollectChanges(moekoe::Config& cfg) {
     auto& adv = cfg.MutableAdvanced();
+    auto& app = cfg.MutableAppearance();
     for (auto& group : children_) {
         for (auto& row : group->Children()) {
             for (auto& child : row->Children()) {
@@ -852,6 +862,9 @@ void BehaviorPage::CollectChanges(moekoe::Config& cfg) {
                     if (t->id == "autoStart") cfg.SetAutoStart(t->value);
                 } else if (auto* cb = dynamic_cast<ComboBox*>(child.get())) {
                     if (cb->id == "displayBinding") adv.alwaysShowLyrics = (cb->selectedIndex == 1);
+                    if (cb->id == "taskbarMode") {
+                        app.taskbarMode = (cb->selectedIndex == 0) ? "embed" : "attach";
+                    }
                 }
             }
         }

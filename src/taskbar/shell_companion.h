@@ -45,6 +45,7 @@ public:
     // 始终置顶：任务栏自动隐藏/滑出屏幕时，歌词窗口保持在最后可见位置继续显示
     void SetAlwaysShowLyrics(bool v) { alwaysShowLyrics_ = v; }
     bool IsAlwaysShowLyrics() const { return alwaysShowLyrics_; }
+    void SetEmbeddedMode(bool v) { embeddedMode_ = v; }
     bool IsVerticalTaskbar() const {
         return info_.position == TaskbarPosition::LEFT ||
                info_.position == TaskbarPosition::RIGHT;
@@ -142,6 +143,7 @@ private:
 
     // 始终置顶状态与最后可见位置（任务栏滑出屏幕时替代当前矩形）
     bool        alwaysShowLyrics_{false};
+    bool        embeddedMode_{false};  // true=子窗口嵌入，SetWindowPos 使用父窗口客户区坐标
     RECT        lastVisibleTbRect_{};   // 任务栏最后一次可见时的矩形
     RECT        lastTaskbarRect_{0, 0, 0, 0};
 
@@ -161,6 +163,7 @@ private:
     static HWINEVENTHOOK s_foregroundHook_;
     static bool s_shellInteractionLocked_;
     static std::chrono::steady_clock::time_point s_shellInteractionLockedTime_;
+    static std::chrono::steady_clock::time_point s_shellInteractionUnlockedTime_;  // Start/Search 关闭后的定位冷却
     static RECT s_frozenTaskbarRect_;
     static RECT s_lastGoodTaskbarRect_;
     static bool s_lockedByStartMenuFg_;

@@ -66,6 +66,26 @@ using namespace moekoe::constants;
 // 日志快捷方式（使用统一日志系统）
 using moekoe::Log;
 
+// 切换任务栏模式：先释放旧呈现表面，再改变窗口父子关系/样式，最后重建渲染器。
+static void SwitchTaskbarModeImpl(AppContext& app, const std::string& mode) {
+    if (!app.config || !app.taskbarWindow) return;
+    const std::string normalized = (mode == "embed") ? "embed" : "attach";
+    if (app.config->Appearance().taskbarMode == normalized &&
+        app.taskbarWindow->GetTaskbarMode() == normalized) {
+        return;
+    }
+
+    if (app.renderer) app.renderer->Shutdown();
+    app.config->MutableAppearance().taskbarMode = normalized;
+    app.config->Save();
+    app.taskbarWindow->SetTaskbarMode(normalized);
+    if (app.renderer && app.taskbarWindow->GetHandle()) {
+        app.renderer->Initialize(app.taskbarWindow->GetHandle());
+    }
+    if (app.tray) app.tray->SetTaskbarMode(normalized);
+    Log("[TASKBAR-MODE] switched to %s\n", normalized.c_str());
+}
+
 // 菜单命令处理
 void OnTrayCommand(AppContext& app, UINT menuId) {
     switch (menuId) {
@@ -120,6 +140,9 @@ void OnTrayCommand(AppContext& app, UINT menuId) {
                 // 主题只影响设置窗口自身，无需重建渲染器/重定位任务栏窗口。
                 const std::string prevTheme = app.config->Appearance().settingsTheme;
                 const bool themeOnly = (prevTheme != cfg.Appearance().settingsTheme);
+                if (app.config->Appearance().taskbarMode != cfg.Appearance().taskbarMode) {
+                    SwitchTaskbarModeImpl(app, cfg.Appearance().taskbarMode);
+                }
                 *app.config = cfg;
                 app.config->MutablePosition() = savedPos;
                 // 立即持久化，避免仅在进程退出时写盘
@@ -227,6 +250,12 @@ void OnTrayCommand(AppContext& app, UINT menuId) {
         }
         break;
     }
+    case ID_MENU_MODE_EMBED:
+        SwitchTaskbarModeImpl(app, "embed");
+        break;
+    case ID_MENU_MODE_ATTACH:
+        SwitchTaskbarModeImpl(app, "attach");
+        break;
     case ID_MENU_EXIT: {
         // 不能在此调用 PostQuitMessage(0)：当前处在 TrackPopupMenuEx 的
         // 模态消息循环中，WM_QUIT 会被其内部 GetMessage 吞掉，导致回到

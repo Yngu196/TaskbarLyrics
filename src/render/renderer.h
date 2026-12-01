@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // renderer.h - Direct2D + DirectWrite 渲染引擎
-// 完全透明背景: WIC + UpdateLayeredWindow + 逐字高亮
+// 吸附模式: WIC + UpdateLayeredWindow；嵌入模式: DirectComposition + 交换链
 #pragma once
 
 #include "config/config.h"
 #include "lyrics/lyrics_data.h"
+#include "render/composition_surface.h"
 
 #include <d2d1.h>
 #include <dwrite.h>
@@ -117,6 +118,7 @@ private:
                             const float* overridePaddingRight = nullptr,
                             const D2D1_RECT_F* overrideLayout = nullptr);
     void DrawHoverControls(bool isPlaying);
+    void PresentFrame();
     void PresentToLayeredWindow();
     void ReleasePresentResources();
     bool EnsurePresentResources();
@@ -207,9 +209,11 @@ private:
     UINT height_{0};
     UINT dpi_{96};
     bool initialized_{false};
+    bool useComposition_{false};     // true=嵌入任务栏子窗口；false=吸附模式分层窗口
     bool isVerticalTaskbar_{false};  // 垂直任务栏模式（LEFT/RIGHT）
     bool debugLog_{false};           // 调试日志开关（由 config.debugLog 控制）
 
+    std::unique_ptr<CompositionSurface>               composition_;
     Microsoft::WRL::ComPtr<ID2D1Factory>              d2dFactory_;
     Microsoft::WRL::ComPtr<ID2D1RenderTarget>        renderTarget_;
     Microsoft::WRL::ComPtr<IWICImagingFactory>        wicFactory_;

@@ -163,6 +163,14 @@ void TrayIcon::RebuildMenu() {
     UINT alwaysTopFlags = MF_STRING | (checkedAlwaysTop_ ? MF_CHECKED : MF_UNCHECKED);
     ::AppendMenuW(hMenu_, alwaysTopFlags, ID_MENU_ALWAYS_TOP, L"始终置顶");
 
+    // 任务栏模式：嵌入 / 吸附
+    HMENU hModeMenu = ::CreatePopupMenu();
+    ::AppendMenuW(hModeMenu, MF_STRING | (taskbarMode_ == "embed" ? MF_CHECKED : MF_UNCHECKED),
+                  ID_MENU_MODE_EMBED, L"嵌入任务栏");
+    ::AppendMenuW(hModeMenu, MF_STRING | (taskbarMode_ == "attach" ? MF_CHECKED : MF_UNCHECKED),
+                  ID_MENU_MODE_ATTACH, L"吸附任务栏");
+    ::AppendMenuW(hMenu_, MF_POPUP, reinterpret_cast<UINT_PTR>(hModeMenu), L"任务栏模式");
+
     ::AppendMenuW(hMenu_, MF_SEPARATOR, 0, nullptr);
 
     ::AppendMenuW(hMenu_, MF_STRING, ID_MENU_EXIT, L"退出");

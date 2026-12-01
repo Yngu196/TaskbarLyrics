@@ -2,6 +2,7 @@
 // shell_companion.cpp - Shell 层抽象实现
 // v0.5.x: 从 taskbar_window.cpp 中抽取 WinEvent 钩子、全屏检测、定位计算等 Shell 逻辑
 #include "taskbar/shell_companion.h"
+#include "taskbar/window_attachment.h"
 #include "core/constants.h"
 #include "util/logger.h"
 
@@ -24,6 +25,7 @@ HWINEVENTHOOK   ShellCompanion::s_shellMenuHook_              = nullptr;
 HWINEVENTHOOK   ShellCompanion::s_foregroundHook_             = nullptr;
 bool            ShellCompanion::s_shellInteractionLocked_      = false;
 std::chrono::steady_clock::time_point ShellCompanion::s_shellInteractionLockedTime_{};
+std::chrono::steady_clock::time_point ShellCompanion::s_shellInteractionUnlockedTime_{};
 RECT            ShellCompanion::s_frozenTaskbarRect_{};
 RECT            ShellCompanion::s_lastGoodTaskbarRect_{};
 bool            ShellCompanion::s_lockedByStartMenuFg_        = false;
@@ -389,6 +391,14 @@ void ShellCompanion::PositionLyricsInTaskbar(
         LogDebug("[SHELL-COMPANION] PositionLyricsInTaskbar: frozen → skip\n");
         return;
     }
+    // Win 键呼出/关闭开始菜单后，Explorer 会在约 1 秒内继续改动任务栏内部布局。
+    // 这段冷却期内沿用当前位置，避免歌词窗口被瞬时脏矩形带偏。
+    constexpr auto kStartMenuCooldown = std::chrono::milliseconds(800);
+    if (s_shellInteractionUnlockedTime_ != std::chrono::steady_clock::time_point{} &&
+        std::chrono::steady_clock::now() - s_shellInteractionUnlockedTime_ < kStartMenuCooldown) {
+        LogDebug("[SHELL-COMPANION] PositionLyricsInTaskbar: start-menu cooldown → skip\n");
+        return;
+    }
 
     // 记录旧方位，用于检测方向变化
     // 方位变化检测由调用方（TaskbarWindow）在 InternalPosition 中处理
@@ -729,7 +739,10 @@ void ShellCompanion::PositionLyricsInTaskbar(
     }
     inOutLastPosRect = {x, y, w, h};
 
-    // owned window 天然在 owner (任务栏) 之上，用 HWND_TOP 保持此关系
+    // 嵌入模式下 SetWindowPos 使用父窗口客户区坐标。
+    if (embeddedMode_) {
+        MapScreenToParent(lyricsWnd, x, y);
+    }
     ::SetWindowPos(
         lyricsWnd, HWND_TOP,
         x, y, w, h,
@@ -765,9 +778,11 @@ void ShellCompanion::SnapToEmptySpace(HWND lyricsWnd) {
     const int centerX = (winRect.left + winRect.right) / 2;
     const int centerY = (winRect.top + winRect.bottom) / 2;
 
-    // 临时将窗口移到屏幕外（避免遮挡采样）
+    // 临时将窗口移出采样区域（嵌入模式下使用父窗口客户区坐标）
+    int awayX = -winW * 2, awayY = -winH * 2;
+    if (embeddedMode_) MapScreenToParent(lyricsWnd, awayX, awayY);
     ::SetWindowPos(lyricsWnd, nullptr,
-                   -winW * 2, -winH * 2, winW, winH,
+                   awayX, awayY, winW, winH,
                    SWP_NOZORDER | SWP_NOACTIVATE);
 
     struct SamplePoint { int pos; bool occupied; };
@@ -804,8 +819,10 @@ void ShellCompanion::SnapToEmptySpace(HWND lyricsWnd) {
     }
 
     // 立即恢复窗口原位
+    int restoreX = winRect.left, restoreY = winRect.top;
+    if (embeddedMode_) MapScreenToParent(lyricsWnd, restoreX, restoreY);
     ::SetWindowPos(lyricsWnd, nullptr,
-                   winRect.left, winRect.top, winW, winH,
+                   restoreX, restoreY, winW, winH,
                    SWP_NOZORDER | SWP_NOACTIVATE);
 
     if (samples.empty()) return;
@@ -904,6 +921,7 @@ void ShellCompanion::SnapToEmptySpace(HWND lyricsWnd) {
     }
 
     // 注意：拖动偏移量更新由调用方（TaskbarWindow）负责，此处只执行 SetWindowPos
+    if (embeddedMode_) MapScreenToParent(lyricsWnd, newX, newY);
     ::SetWindowPos(lyricsWnd, nullptr, newX, newY, 0, 0,
                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
@@ -955,6 +973,7 @@ void ShellCompanion::UnlockShellInteraction(int timerId) {
         LogDebug("[SHELL-COMPANION] Timer4: unlock (ForegroundHook)\n");
     }
     s_shellInteractionLocked_ = false;
+    s_shellInteractionUnlockedTime_ = std::chrono::steady_clock::now();
 }
 
 // ═════════════════════════════════════════

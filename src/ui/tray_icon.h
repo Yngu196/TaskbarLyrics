@@ -33,6 +33,9 @@ enum TrayMenuId : UINT {
     ID_MENU_EXPORT_LOG        = ID_TRAY_MENU_BASE + 14,  // 导出日志文件
     ID_MENU_EXPORT_DIAGNOSTIC = ID_TRAY_MENU_BASE + 15,  // 导出诊断信息
     ID_MENU_ALWAYS_TOP        = ID_TRAY_MENU_BASE + 16,  // 始终置顶
+    ID_MENU_TASKBAR_MODE      = ID_TRAY_MENU_BASE + 17,  // 任务栏模式子菜单
+    ID_MENU_MODE_EMBED        = ID_TRAY_MENU_BASE + 18,  // 嵌入任务栏
+    ID_MENU_MODE_ATTACH       = ID_TRAY_MENU_BASE + 19,  // 吸附任务栏
 };
 
 class TrayIcon {
@@ -70,6 +73,7 @@ public:
     // 设置显示模式和卡片翻译模式（影响右键菜单翻译选项）
     void SetDisplayMode(const std::string& mode) { displayMode_ = mode; if (hMenu_) RebuildMenu(); }
     void SetCardTranslationMode(const std::string& mode) { cardTranslationMode_ = mode; if (hMenu_) RebuildMenu(); }
+    void SetTaskbarMode(const std::string& mode) { taskbarMode_ = mode; if (hMenu_) RebuildMenu(); }
 
     // 弹出右键菜单
     void ShowContextMenu(HWND hwnd);
@@ -101,6 +105,7 @@ private:
     bool checkedAlwaysTop_{false};
     std::string displayMode_{"karaoke"};
     std::string cardTranslationMode_{"dual"};
+    std::string taskbarMode_{"attach"};
     std::wstring lastTooltip_;  // 缓存上一次 tooltip，避免每帧 NIM_MODIFY 导致闪烁
 
     MenuCallback menuCallback_;

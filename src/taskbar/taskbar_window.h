@@ -14,6 +14,7 @@
 #include "taskbar/taskbar_embedder.h"
 #include "taskbar/taskbar_geometry.h"
 #include "taskbar/taskbar_selector.h"
+#include "taskbar/window_attachment.h"
 #include "lyrics/lyrics_data.h"
 
 #include <windows.h>
@@ -49,6 +50,12 @@ public:
 
     // 句柄访问（委托 embedder_）
     HWND GetHandle() const { return hwnd_; }
+
+    // "attach"=吸附（原有顶层分层窗口）；"embed"=嵌入（任务栏子窗口）
+    void SetTaskbarMode(const std::string& mode);
+    const std::string& GetTaskbarMode() const { return taskbarMode_; }
+    bool IsEmbeddedMode() const { return taskbarMode_ == "embed"; }
+    bool IsEmbedded() const { return attachment_.IsEmbedded(); }
 
     // 主循环每帧调用,检查任务栏尺寸变化并自适应
     void CheckResize() {
@@ -156,6 +163,7 @@ private:
 
     // 内部定位
     void InternalPosition();
+    bool AttachToTaskbar(HWND hTaskbar);
     HoverButton HitTestButton(int x, int y) const;
     void SnapToEmptySpace();
     void ShowLyricsContextMenu();
@@ -172,6 +180,8 @@ private:
     void UpdateTaskbarSelection();
 
     // 状态
+    std::string   taskbarMode_{"attach"};
+    WindowAttachment attachment_;
     HINSTANCE     hInstance_{nullptr};
     HWND          hwnd_{nullptr};
     HWND          hMsgWnd_{nullptr};    // 消息窗口句柄，用于右键菜单所有者
