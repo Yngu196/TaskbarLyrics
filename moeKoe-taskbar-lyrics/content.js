@@ -116,29 +116,11 @@
     // 端点免鉴权、只读、读后即清（安全权衡见 http_server.cpp 注释）。
     // 注意：端点是读后即清，桌面歌词窗口（#/lyrics）的 content script
     // 不得轮询，否则会把 pending 抢走而主窗口拿不到（其 Audio 是影子实例）。
-    // HTTP 端点由宿主下发后写入 storage.local.apiModeEndpoint.http，
-    // 兜底默认 6523；避免硬编码端口与 EXE 可配置端口脱节。
+    // HTTP 端点固定为插件 EXE 的本地 HTTP 服务（默认 6523）。
+    // 宿主下发的 apiModeEndpoint.http 是 MoeKoeMusic API 地址，不是本插件的服务端点。
+    // 若将来支持 advanced.http_server_port 自定义，需要由 EXE 单独上报插件 HTTP 端点，
+    // 不能复用宿主端点。
     var httpSeekUrl = 'http://127.0.0.1:6523/seek/pending';
-    function refreshHttpSeekUrl() {
-        try {
-            chrome.storage.local.get('apiModeEndpoint', function (res) {
-                var http = res && res.apiModeEndpoint && res.apiModeEndpoint.http;
-                if (typeof http !== 'string' || !http) return;
-                try {
-                    var u = new URL(http);
-                    if (u.hostname !== '127.0.0.1') return;  // 仅接受本机端点
-                    var origin = u.protocol + '//' + u.host;
-                    httpSeekUrl = origin + '/seek/pending';
-                } catch (e) {}
-            });
-        } catch (e) {}
-    }
-    refreshHttpSeekUrl();
-    try {
-        chrome.storage.onChanged.addListener(function (changes, area) {
-            if (area === 'local' && changes.apiModeEndpoint) refreshHttpSeekUrl();
-        });
-    } catch (e) {}
 
     function pollHttpSeek() {
         // 桌面歌词窗口不得抢走 read-once 的 pending seek（其 Audio 是影子实例）
