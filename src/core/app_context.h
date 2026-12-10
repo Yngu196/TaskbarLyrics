@@ -39,7 +39,7 @@ struct AppContext {
     ULONGLONG                shrinkStartTick_{0};
 
     // 主循环复用的帧状态缓冲（每帧 FillCurrentRenderState 写入，
-    // 复用字符串/频谱容量，避免 60Hz 下反复堆分配）
+    // 复用字符串/频谱容量，避免反复堆分配）
     RenderState              frameState_;
 
     // 托盘歌词提示去重：仅当前歌词行变化时才转换并 SetTooltip

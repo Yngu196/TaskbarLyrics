@@ -10,8 +10,7 @@ namespace moekoe {
 
 bool TaskbarRenderer::UpdateLyricFade(const std::wstring& newText)
 {
-    // 首帧：新行文本入库，不做 fade。
-    //（此前为函数内 static：多个渲染器实例共享同一状态，且渲染器 Shutdown/Initialize 后不复位）
+    // 首帧：新行文本入库，不做 fade。状态放在渲染器实例中，避免多实例共享与重建后残留。
     if (lyricFadeLastText_.empty()) {
         lyricFadeLastText_ = newText;
         return false;

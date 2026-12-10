@@ -61,7 +61,6 @@ constexpr int HTTP_SERVER_PORT = 6523;
 ///
 /// Token 现在由 Config::GetAuthToken() 从注册表动态读取（首次自动生成 UUID），
 /// 不再硬编码在二进制中。此常量已废弃，仅保留头名称。
-/// 旧常量 LOCAL_AUTH_TOKEN 已移除：参见 config.h::Config::GetAuthToken()。
 
 /// HTTP 请求中携带鉴权 token 的头名称
 constexpr const char* LOCAL_AUTH_HEADER_NAME = "X-MoeKoe-Token";

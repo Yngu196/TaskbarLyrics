@@ -258,10 +258,8 @@ void OnTrayCommand(AppContext& app, UINT menuId) {
         break;
     case ID_MENU_EXIT: {
         // 不能在此调用 PostQuitMessage(0)：当前处在 TrackPopupMenuEx 的
-        // 模态消息循环中，WM_QUIT 会被其内部 GetMessage 吞掉，导致回到
-        // 主消息循环后 GetMessage 永久阻塞，程序卡死。
-        // 仅设置 running=false，由主循环的 while 条件 (app.running && GetMessage)
-        // 短路跳出即可。
+        // 模态消息循环中，WM_QUIT 可能被其内部消息循环吞掉。
+        // 仅设置 running=false；主循环是 while (app.running)，最多等待一个帧间隔即退出。
         app.running = false;
         break;
     }

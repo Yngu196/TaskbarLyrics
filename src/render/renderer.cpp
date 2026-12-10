@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // renderer.cpp - Direct2D + DirectWrite 渲染核心实现
-// 窗口管理、D2D 资源生命周期、主循环
+// 窗口管理、D2D 资源生命周期、渲染入口
 #include "render/renderer.h"
 #include "render/renderer_utils.h"
 #include "core/constants.h"
@@ -306,9 +306,8 @@ void TaskbarRenderer::CreateRenderTarget() {
 }
 
 void TaskbarRenderer::RecreateRenderTargetKeepCover() {
-    // 取走封面像素缓存与 URL，重建渲染目标后直接用缓存像素重建位图。
-    // 此前每次窗口尺寸变化都会重新下载 + 解码封面（大图解码瞬时内存可达数 MB，
-    // 且下载占用一个线程与网络会话，封面还会闪烁重 fade-in）。
+    // 取走封面像素缓存与 URL，重建渲染目标后直接用缓存像素重建位图，
+    // 避免尺寸变化时重复下载/解码封面及随之而来的瞬时内存峰值与闪烁。
     CoverPixelCache savedCache = std::move(coverCache_);
     std::string savedUrl = std::move(cachedCoverUrl_);
     coverCache_ = CoverPixelCache{};
@@ -404,9 +403,7 @@ void TaskbarRenderer::InvalidateLayoutCaches() {
 void TaskbarRenderer::RecreateBrushes() {
     // 重建所有与 renderTarget_ 绑定的实心画刷。
     // 三处调用：Initialize / Resize / D2DERR_RECREATE_TARGET 设备丢失恢复。
-    // 画刷属于创建它的渲染目标，RT 重建后旧画刷全部失效；此前 Initialize
-    // 与 Resize 各自维护一份重复代码，且重复路径用 GetAddressOf() 直接覆盖
-    // 未先 Reset，每次调用泄漏 6~7 个 ID2D1SolidColorBrush
+    // 画刷属于创建它的渲染目标，RT 重建后必须统一重建。
     if (!renderTarget_) return;
     highlightBrush_.Reset();
     normalBrush_.Reset();
@@ -482,7 +479,7 @@ void TaskbarRenderer::RecreateBrushes() {
     renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f), mediaHoverBrush_.GetAddressOf());
     renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.12f), mediaButtonBorderBrush_.GetAddressOf());
 
-    // 逐帧路径复用的画刷（此前在各自绘制函数中每帧 Create + Release）
+    // 逐帧路径复用的画刷
     hoverIconBrush_.Reset();
     dragBorderBrush_.Reset();
     coverFallbackBgBrush_.Reset();
@@ -974,7 +971,7 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
         // ═════ 卡片样式渲染路径 ═════
         if (state.hasLyrics && !state.currentLine.empty()) {
             // 卡片模式翻译处理。仅在需要改写歌词行时复制状态（写入成员缓冲 cardScratch_，
-            // copy-assign 复用已分配容量；此前每帧无条件拷贝整个 RenderState）
+            // copy-assign 复用已分配容量，避免每帧拷贝整个 RenderState）
             const RenderState* cardState = &state;
             if (settings_.enableTranslation) {
                 if (cardTranslationMode_ == "replace") {

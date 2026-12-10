@@ -3,7 +3,7 @@
 //
 // 职责:
 //   - 持有最新的 LyricsData / PlayerState
-//   - 主循环每帧调用 GetCurrentRenderState()
+//   - 主循环每帧调用 FillCurrentRenderState()
 //   - 二分查找当前时间对应的歌词行与字符进度
 //
 #pragma once
@@ -59,11 +59,11 @@ private:
     PlayerState           state_;
 
     // 纯音乐判定缓存：只随歌词内容变化，在 UpdateLyrics 时计算一次，
-    // 避免 GetCurrentRenderState() 每帧（~60Hz）全量扫描所有歌词行
+    // 避免每帧全量扫描所有歌词行
     bool allInstrumental_{false};
 
     // 本地时钟死推算：记录收到 playerState 时的本地时间
-    // 用于在 GetCurrentRenderState() 中推算播放进度，使逐字高亮平滑推进
+    // 用于推算播放进度，使逐字高亮平滑推进
     mutable double lastUpdateWallTime_{0.0};
 
     // 最近一次非空的歌曲元数据：MoeKoeMusic 的进度更新消息

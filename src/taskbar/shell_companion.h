@@ -57,7 +57,7 @@ public:
 
     // ── 帧级更新（替代原 TaskbarWindow::CheckResize） ──
     // 处理全屏检测 + auto-hide 状态 + 任务栏尺寸变化
-    // 返回 true 表示检测到布局变化需要 reposition
+    // 检测到布局变化时由调用方触发重定位
     void CheckResize(HWND lyricsWnd);
 
     // ── 定位计算 + SetWindowPos ──

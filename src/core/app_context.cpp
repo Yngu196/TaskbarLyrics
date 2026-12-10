@@ -160,7 +160,7 @@ void HandleFrameTick(AppContext& app) {
 
         // 3. 从歌词解析器获取当前应渲染的状态
         if (app.parser && app.renderer) {
-            // 复用帧状态缓冲：主循环 60Hz 调用，反复构造/析构 RenderState
+            // 复用帧状态缓冲：主循环每帧调用，反复构造/析构 RenderState
             //（约 10 个 std::string + 频谱向量）会持续产生堆分配/释放抖动
             RenderState& state = app.frameState_;
             app.parser->FillCurrentRenderState(state);
@@ -268,7 +268,7 @@ void HandleFrameTick(AppContext& app) {
 
             // 5. 更新托盘提示文本（实时显示当前歌词）。
             // 仅在歌词行变化时才转换并调用 Shell_NotifyIcon，
-            // 避免 60Hz 下每帧做 UTF-8→UTF-16 转换与 tooltip 更新
+            // 避免每帧做 UTF-8→UTF-16 转换与 tooltip 更新
             if (app.tray && state.hasLyrics) {
                 if (state.currentLine != app.lastTooltipLine_) {
                     auto tip = ToTooltipWide(state.currentLine);

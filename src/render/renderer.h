@@ -385,7 +385,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardCurrentBrush_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardBackgroundBrush_;  // 卡片背景画刷（随封面主色调变化）
 
-    // ═════ 逐帧路径复用的 D2D / DWrite 资源（此前每帧 Create + Release，造成持续堆分配抖动） ═════
+    // ═════ 逐帧路径复用的 D2D / DWrite 资源 ═════
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hoverIconBrush_;      // 悬停控制按钮图标（灰色）
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dragBorderBrush_;     // 拖动定位时的边框
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coverFallbackBgBrush_;   // 无封面时的占位底色
@@ -399,7 +399,7 @@ private:
     // 已解码封面像素缓存：窗口尺寸变化 / 渲染目标重建时据此直接重建位图，不再重新下载
     CoverPixelCache coverCache_;
 
-    // 媒体卡片画刷（深色玻璃卡片）
+    // 媒体卡片画刷（Win11 浅色玻璃卡片）
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaPanelBrush_;     // 卡片底色
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaBorderBrush_;    // 卡片描边
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaTextBrush_;      // 主文本

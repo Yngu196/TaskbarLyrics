@@ -121,8 +121,7 @@ float TaskbarRenderer::MeasureCardLyricsWidth(const std::string& curLine,
     const float padding = constants::TEXT_PADDING_X * dpiScale;
 
     // 结果缓存：主循环在"卡片 + 动态宽度"模式下每帧调用本函数，
-    // 仅在文本或任一布局参数变化时才重新创建 TextLayout 测量
-    //（此前每帧创建 2 个 IDWriteTextLayout + 2 次字符串转换）。
+    // 仅在文本或任一布局参数变化时才重新创建 TextLayout 测量。
     MeasureCache& mc = measureCache_;
     IDWriteTextFormat* const curFormat = cardCurrentFormat_.Get();
     IDWriteTextFormat* const nextFormat = cardNextFormat_.Get();
@@ -791,7 +790,7 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
         // 无封面时重置 fade-in 状态
         coverFadingIn_ = false;
         coverFadeAlpha_ = 1.0f;
-        // 兜底画刷按需创建并常驻（此前每帧 Create 两个画刷，纯音乐 / 封面下载期间持续堆分配）
+        // 兜底画刷按需创建并常驻，避免纯音乐 / 封面下载期间反复创建
         if (!coverFallbackBgBrush_) {
             renderTarget_->CreateSolidColorBrush(
                 D2D1::ColorF(0.45f, 0.45f, 0.5f, 0.85f), coverFallbackBgBrush_.GetAddressOf());
