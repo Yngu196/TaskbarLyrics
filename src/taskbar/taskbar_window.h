@@ -176,7 +176,7 @@ private:
     void DiagnosticOcclusion();
 
     // 多任务栏选择：每帧评估目标（活动窗口/鼠标所在显示器），
-    // 经防抖确认后切换绑定任务栏（GWLP_HWNDPARENT + ShellCompanion::Rebind）
+    // 经防抖确认后只切换 ShellCompanion 绑定的任务栏句柄（不再设置跨进程 owner）
     void UpdateTaskbarSelection();
 
     // 状态

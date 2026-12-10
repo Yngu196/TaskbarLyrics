@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // media_card_window.h - 点击任务栏歌词窗口后弹出的歌曲卡片窗口
 //
-// 独立的分层弹窗（owned by Shell_TrayWnd），内部持有第二个 TaskbarRenderer。
+// 独立的置顶分层弹窗（WS_EX_TOPMOST，无跨进程 owner），内部持有第二个 TaskbarRenderer。
 // 之所以不复用歌词窗口：歌词窗口每帧被 ShellCompanion::PositionLyricsInTaskbar
 // 重新定位/改变尺寸，卡片若共用会被覆盖，无法稳定显示在任务栏上方。
 #pragma once

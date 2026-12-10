@@ -60,11 +60,8 @@ bool MediaCardWindow::Create(HINSTANCE hInstance, HWND hLyricsOwner,
                               nullptr, nullptr, hInstance, this);
     if (!hwnd_) return false;
 
-    // 与歌词窗口同样挂到任务栏 owned 窗口链，保证 Z-order 在任务栏之上
-    HWND hTaskbar = ShellCompanion::FindTaskbarHandle();
-    if (hTaskbar) {
-        ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hTaskbar));
-    }
+    // WS_EX_TOPMOST 已保证卡片在任务栏之上；不绑定跨进程 owner，
+    // 避免与 explorer 任务栏线程的输入队列/Z 序耦合。
 
     renderer_ = std::make_unique<TaskbarRenderer>();
     renderer_->ApplySettings(settings_);
@@ -83,7 +80,6 @@ bool MediaCardWindow::Create(HINSTANCE hInstance, HWND hLyricsOwner,
 void MediaCardWindow::Destroy() {
     Hide();
     if (hwnd_) {
-        ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, 0);
         ::DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }

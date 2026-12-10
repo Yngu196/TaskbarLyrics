@@ -85,7 +85,9 @@ public:
     // ── 回调 ──
     using RepositionCallback = std::function<void()>;
     void OnRepositionNeeded(RepositionCallback cb);
-    void RequestReposition(HWND lyricsWnd);  // Post WM_DELAYED_REPOSITION
+    void RequestReposition(HWND lyricsWnd);  // Post WM_DELAYED_REPOSITION（已合并重复请求）
+    // WndProc 收到 WM_DELAYED_REPOSITION 后清除待处理标记，允许下一轮事件继续投递
+    static void ConsumeRepositionRequest();
 
     // ── 任务栏句柄访问 ──
     HWND GetTaskbarHandle() const { return hTaskbar_; }
@@ -122,6 +124,8 @@ private:
     // ── WinEvent 钩子基础设施 ──
     void InstallHooks(HWND lyricsWnd);
     void RemoveHooks();
+
+    static void PostCoalescedReposition(HWND lyricsWnd);
 
     static void CALLBACK TaskbarWinEventProc(
         HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
@@ -167,6 +171,7 @@ private:
     static RECT s_frozenTaskbarRect_;
     static RECT s_lastGoodTaskbarRect_;
     static bool s_lockedByStartMenuFg_;
+    static LONG s_repositionPending_;  // 待处理的 WM_DELAYED_REPOSITION（0/1）
 };
 
 } // namespace moekoe

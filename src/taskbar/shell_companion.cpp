@@ -29,6 +29,7 @@ std::chrono::steady_clock::time_point ShellCompanion::s_shellInteractionUnlocked
 RECT            ShellCompanion::s_frozenTaskbarRect_{};
 RECT            ShellCompanion::s_lastGoodTaskbarRect_{};
 bool            ShellCompanion::s_lockedByStartMenuFg_        = false;
+LONG            ShellCompanion::s_repositionPending_          = 0;
 
 // 自动隐藏判定：任务栏在屏幕内的可见部分小于该值视为已隐藏（px）
 constexpr int kAutoHideVisibleMinPx = 10;
@@ -45,12 +46,8 @@ void CALLBACK ShellCompanion::TaskbarWinEventProc(
     ::GetClassNameW(hWnd, cls, 31);
     if (wcscmp(cls, L"Shell_TrayWnd") != 0) return;
 
-    // 投递延迟消息：正常 16ms，兼容模式 SlowReposition 100ms
-    // 兼容模式下 WinEvent 更频繁，延长延迟减少不必要的重定位
-    if (s_lyricsWnd_) {
-        ::PostMessageW(s_lyricsWnd_,
-                       WM_USER + 0x101, 0, 0);  // WM_DELAYED_REPOSITION
-    }
+    // 投递延迟消息：合并同一时刻的多个事件，避免拖动托盘时形成消息风暴
+    PostCoalescedReposition(s_lyricsWnd_);
 }
 
 void CALLBACK ShellCompanion::ShellMenuWinEventProc(
@@ -743,10 +740,12 @@ void ShellCompanion::PositionLyricsInTaskbar(
     if (embeddedMode_) {
         MapScreenToParent(lyricsWnd, x, y);
     }
+    // 不再在每次定位时重排 Z 序：层级由 WS_EX_TOPMOST / 遮挡守护统一维护，
+    // 避免播放期间每帧提交 Z-order 变化导致同层第三方悬浮窗（如火绒流量窗）闪烁。
     ::SetWindowPos(
         lyricsWnd, HWND_TOP,
         x, y, w, h,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+        SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOZORDER);
 }
 
 // ═════════════════════════════════════════
@@ -984,10 +983,23 @@ void ShellCompanion::OnRepositionNeeded(RepositionCallback cb) {
     onReposition_ = std::move(cb);
 }
 
-void ShellCompanion::RequestReposition(HWND lyricsWnd) {
-    if (lyricsWnd) {
-        ::PostMessageW(lyricsWnd, WM_USER + 0x101, 0, 0);  // WM_DELAYED_REPOSITION
+void ShellCompanion::PostCoalescedReposition(HWND lyricsWnd) {
+    if (!lyricsWnd) return;
+    // 已有一条重定位消息在队列中时不重复投递；消息处理时清零，后续事件可继续触发。
+    if (::InterlockedCompareExchange(&s_repositionPending_, 1, 0) == 0) {
+        if (!::PostMessageW(lyricsWnd, WM_USER + 0x101, 0, 0)) {
+            // 投递失败（窗口正在销毁）时释放标记，避免后续事件永久被合并掉
+            ::InterlockedExchange(&s_repositionPending_, 0);
+        }
     }
+}
+
+void ShellCompanion::ConsumeRepositionRequest() {
+    ::InterlockedExchange(&s_repositionPending_, 0);
+}
+
+void ShellCompanion::RequestReposition(HWND lyricsWnd) {
+    PostCoalescedReposition(lyricsWnd);
 }
 
 // ═════════════════════════════════════════

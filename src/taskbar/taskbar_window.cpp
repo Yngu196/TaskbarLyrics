@@ -63,7 +63,9 @@ bool TaskbarWindow::Create(HINSTANCE hInstance, HWND hParent) {
     // 3) 创建窗口：吸附模式保留分层顶层窗口；嵌入模式使用无重定向位图的子窗口。
     const DWORD exStyle = IsEmbeddedMode()
         ? (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP)
-        : (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED);
+        // 吸附模式用 topmost 保持在任务栏之上，不再绑定为 Shell_TrayWnd 的 owned window：
+        // 跨进程 owner 会让插件 UI 线程与 explorer 任务栏线程的输入队列耦合。
+        : (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST);
     const DWORD style   = WS_POPUP;
 
     hwnd_ = ::CreateWindowExW(
@@ -86,10 +88,8 @@ bool TaskbarWindow::Create(HINSTANCE hInstance, HWND hParent) {
             LogWarn("[TASKBAR-WND] initial taskbar attach failed, retrying\n");
             ::SetTimer(hwnd_, 7, 250, nullptr);
         }
-    } else {
-        // 吸附模式：设为 Shell_TrayWnd 的 owned window
-        ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hTaskbar));
     }
+    // 吸附模式：WS_EX_TOPMOST 已保证位于任务栏之上，不设置跨进程 owner。
 
     // 4) 初始化 ShellCompanion（UIA、WinEvent 钩子）
     companion_.Initialize(hTaskbar, hwnd_);
@@ -121,7 +121,8 @@ void TaskbarWindow::SetTaskbarMode(const std::string& mode) {
     const bool embed = IsEmbeddedMode();
     LONG_PTR exStyle = ::GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
     if (embed) {
-        exStyle = (exStyle & ~static_cast<LONG_PTR>(WS_EX_LAYERED)) |
+        exStyle = (exStyle & ~(static_cast<LONG_PTR>(WS_EX_LAYERED) |
+                              static_cast<LONG_PTR>(WS_EX_TOPMOST))) |
                   static_cast<LONG_PTR>(WS_EX_NOREDIRECTIONBITMAP);
         if (!attachment_.IsEmbedded()) {
             HWND hTaskbar = companion_.GetTaskbarHandle();
@@ -130,12 +131,8 @@ void TaskbarWindow::SetTaskbarMode(const std::string& mode) {
         }
     } else {
         exStyle = (exStyle & ~static_cast<LONG_PTR>(WS_EX_NOREDIRECTIONBITMAP)) |
-                  static_cast<LONG_PTR>(WS_EX_LAYERED);
+                  static_cast<LONG_PTR>(WS_EX_LAYERED | WS_EX_TOPMOST);
         if (attachment_.IsEmbedded()) attachment_.Detach(hwnd_);
-        HWND hTaskbar = companion_.GetTaskbarHandle();
-        if (hTaskbar && ::IsWindow(hTaskbar)) {
-            ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hTaskbar));
-        }
     }
     ::SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, exStyle);
     ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
@@ -153,8 +150,6 @@ void TaskbarWindow::Destroy() {
         ::KillTimer(hwnd_, 7);
         if (IsEmbeddedMode()) {
             attachment_.Detach(hwnd_);
-        } else {
-            ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, 0);
         }
         ::ShowWindow(hwnd_, SW_HIDE);
         ::DestroyWindow(hwnd_);
@@ -202,14 +197,14 @@ void TaskbarWindow::InternalPosition() {
 // 判断 Z 序上方的某个窗口是否应当忽略（自身 / 任务栏的 owned 窗口 / 桌面与外壳窗口）
 static bool ShouldIgnoreCoverWindow(HWND h, HWND hSelf, HWND hTaskbar) {
     if (!h || h == hSelf) return true;
-    // 任务栏的其它 owned 窗口（如媒体卡片弹窗）不算遮挡
+    // 任务栏的其它 owned 窗口不算遮挡（媒体卡片已改为独立 topmost，下面按类名忽略）
     if (hTaskbar && ::GetWindow(h, GW_OWNER) == hTaskbar) return true;
 
     wchar_t cls[64]{};
     if (::GetClassNameW(h, cls, 64) > 0) {
         static const wchar_t* kIgnoreClasses[] = {
             L"Progman", L"WorkerW", L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd",
-            L"MoeKoeTaskbarLyricsClass"
+            L"MoeKoeTaskbarLyricsClass", L"MoeKoeMediaCardClass"
         };
         for (const wchar_t* name : kIgnoreClasses) {
             if (::lstrcmpW(cls, name) == 0) return true;
@@ -370,10 +365,9 @@ void TaskbarWindow::UpdateTaskbarSelection() {
 
     Log("[TASKBAR-WND] switch bound taskbar %p -> %p\n", cur, target);
 
+    // 吸附模式不再切换 owner；只更新 ShellCompanion 绑定的任务栏句柄。
     if (IsEmbeddedMode()) {
         if (!AttachToTaskbar(target)) return;
-    } else {
-        ::SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(target));
     }
 
     // 复用 Explorer 重启恢复路径：更新句柄 / 重检测方位 / 重装 WinEvent 钩子 / 重置稳定跟踪
@@ -487,9 +481,8 @@ void TaskbarWindow::ShowLyricsContextMenu() {
     }
 
     // 使用消息窗口（而非歌词窗口）作为菜单所有者
-    // 原因：歌词窗口通过 GWLP_HWNDPARENT 绑定到 Shell_TrayWnd，
-    // 若用歌词窗口做 TrackPopupMenuEx 的所有者，其内部模态消息循环
-    // 可能与任务栏的消息处理产生死锁，导致程序卡死
+    // 原因：歌词窗口由帧定时器持续刷新并保持 topmost，
+    // 用消息窗口做 TrackPopupMenuEx 的所有者可避免菜单模态循环与定位/渲染相互干扰
     HWND hMenuOwner = hMsgWnd_ ? hMsgWnd_ : hwnd_;
     ::SetForegroundWindow(hMenuOwner);
 
@@ -790,9 +783,6 @@ LRESULT CALLBACK TaskbarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
             if (hNewTaskbar && hNewTaskbar != self->companion_.GetTaskbarHandle()) {
                 const bool rebound = self->IsEmbeddedMode()
                     ? self->AttachToTaskbar(hNewTaskbar) : true;
-                if (rebound && !self->IsEmbeddedMode()) {
-                    ::SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hNewTaskbar));
-                }
                 if (rebound) self->companion_.RefreshTaskbarHandle(hNewTaskbar);
             }
             self->InvalidatePositionCache();
@@ -845,12 +835,10 @@ LRESULT CALLBACK TaskbarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
                 Log("[TASKBAR-WND] Explorer restart recovery: found new Shell_TrayWnd %p\n", hNewTaskbar);
                 // Explorer 重启后任务栏集合重建，强制选择器重新枚举
                 self->selector_.Reset();
-                // 重新绑定
+                // 重新绑定：吸附模式不恢复 owner，避免跨进程输入队列耦合
                 bool rebound = true;
                 if (self->IsEmbeddedMode()) {
                     rebound = self->AttachToTaskbar(hNewTaskbar);
-                } else {
-                    ::SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(hNewTaskbar));
                 }
                 if (!rebound) return 0;
                 self->companion_.Rebind(hNewTaskbar, hwnd);
@@ -879,6 +867,7 @@ LRESULT CALLBACK TaskbarWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
         }
         return 0;
     case TaskbarWindow::WM_DELAYED_REPOSITION:
+        ShellCompanion::ConsumeRepositionRequest();
         if (self) {
             ::KillTimer(hwnd, 2);
             // 兼容模式 SlowReposition：延长延迟从 16ms 到 100ms
