@@ -21,6 +21,7 @@
 
 namespace moekoe {
 using renderer_utils::Utf8ToWide;
+using renderer_utils::Utf8ToWideBuffer;
 using renderer_utils::FirstUtf8CharAsWide;
 using renderer_utils::GetCurrentTimeSeconds;
 
@@ -113,8 +114,28 @@ bool TaskbarRenderer::Initialize(HWND hwnd) {
 
     CreateRenderTarget();
 
-    // 创建画刷（与 Resize / 设备丢失恢复共用同一套重建逻辑）
+    // 画刷（与 Resize / 设备丢失恢复 / 颜色设置变更共用同一套重建逻辑）
     RecreateBrushes();
+    // 文本格式（与字体类设置变更共用同一套重建逻辑）
+    RecreateTextFormats();
+
+    initialized_ = (renderTarget_ != nullptr);
+    return initialized_;
+}
+
+void TaskbarRenderer::RecreateTextFormats() {
+    // 重建所有 DirectWrite 文本格式。两处调用：Initialize / 字体类设置变更。
+    textFormat_.Reset();
+    translationFormat_.Reset();
+    btnFormat_.Reset();
+    cardCurrentFormat_.Reset();
+    cardNextFormat_.Reset();
+    cardFallbackFormat_.Reset();
+    mediaTitleFormat_.Reset();
+    mediaArtistFormat_.Reset();
+    mediaMetaFormat_.Reset();
+    mediaTimeFormat_.Reset();
+    mediaIconFormat_.Reset();
 
     const std::wstring family = Utf8ToWide(settings_.fontFamily);
     // DPI 缩放因子：将 DIP 字号转换为物理像素，因为渲染目标使用默认 96 DPI
@@ -233,32 +254,6 @@ bool TaskbarRenderer::Initialize(HWND hwnd) {
             mediaIconFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         }
     }
-
-    if (renderTarget_) {
-        const D2D1_COLOR_F hi = ParseColor(settings_.highlightColor, 1.0f);
-        const D2D1_COLOR_F no = ParseColor(settings_.normalColor, static_cast<float>(settings_.normalOpacity));
-        renderTarget_->CreateSolidColorBrush(hi, highlightBrush_.GetAddressOf());
-        renderTarget_->CreateSolidColorBrush(hi, stardustBrush_.GetAddressOf());
-        renderTarget_->CreateSolidColorBrush(no, normalBrush_.GetAddressOf());
-        renderTarget_->CreateSolidColorBrush(
-            D2D1::ColorF(0.7f, 0.7f, 0.7f, 0.8f),
-            translationBrush_.GetAddressOf());
-        // 频谱画刷（用户自定义颜色，默认奶白色胶囊条 + 光晕）
-        renderTarget_->CreateSolidColorBrush(
-            ParseColor(settings_.spectrumColor, 1.0f),
-            spectrumBrush_.GetAddressOf());
-        // 卡片模式专用颜色画刷
-        renderTarget_->CreateSolidColorBrush(
-            ParseColor(settings_.cardCurrentColor, 1.0f),
-            cardCurrentBrush_.GetAddressOf());
-        renderTarget_->CreateSolidColorBrush(
-            ParseColor(settings_.cardHighlightColor.empty()
-                           ? settings_.highlightColor : settings_.cardHighlightColor, 1.0f),
-            cardHighlightBrush_.GetAddressOf());
-    }
-
-    initialized_ = (renderTarget_ != nullptr);
-    return initialized_;
 }
 
 void TaskbarRenderer::CreateRenderTarget() {
@@ -282,6 +277,13 @@ void TaskbarRenderer::CreateRenderTarget() {
     coverLayer_.Reset();
     coverClipGeo_.Reset();
     cachedCoverSize_ = -1.0f;
+    fadeLayer_.Reset();
+    // 逐帧复用的画刷同样绑定旧 RT（RecreateBrushes 会重建；此处保证
+    // 仅走 CreateRenderTarget 的路径也不会遗留失效画刷）
+    hoverIconBrush_.Reset();
+    dragBorderBrush_.Reset();
+    coverFallbackBgBrush_.Reset();
+    coverFallbackFgBrush_.Reset();
 
     if (useComposition_) {
         if (!composition_ || !composition_->Recreate(width_, height_)) return;
@@ -301,6 +303,102 @@ void TaskbarRenderer::CreateRenderTarget() {
             reinterpret_cast<ID2D1RenderTarget**>(renderTarget_.GetAddressOf()));
         if (FAILED(hr)) return;
     }
+}
+
+void TaskbarRenderer::RecreateRenderTargetKeepCover() {
+    // 取走封面像素缓存与 URL，重建渲染目标后直接用缓存像素重建位图。
+    // 此前每次窗口尺寸变化都会重新下载 + 解码封面（大图解码瞬时内存可达数 MB，
+    // 且下载占用一个线程与网络会话，封面还会闪烁重 fade-in）。
+    CoverPixelCache savedCache = std::move(coverCache_);
+    std::string savedUrl = std::move(cachedCoverUrl_);
+    coverCache_ = CoverPixelCache{};
+    cachedCoverUrl_.clear();
+    CreateRenderTarget();
+    RecreateBrushes();
+    if (!savedUrl.empty() && !savedCache.pixels.empty()) {
+        RestoreCoverFromCache(savedUrl, std::move(savedCache));
+    }
+}
+
+bool TaskbarRenderer::RestoreCoverFromCache(const std::string& url, CoverPixelCache&& cache) {
+    d2dCoverBitmap_.Reset();
+    blurredCoverBg_.Reset();
+    blurredBgBrush_.Reset();
+    blurredBgBitmapW_ = 0.0f;
+    if (!renderTarget_ || url.empty() ||
+        cache.pixels.empty() || cache.width == 0 || cache.height == 0) {
+        return false;
+    }
+    const UINT stride = cache.width * 4;
+    if (cache.pixels.size() < static_cast<size_t>(stride) * cache.height) {
+        return false;
+    }
+    D2D1_BITMAP_PROPERTIES bp = {};
+    bp.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bp.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    // 与解码路径一致：位图 DPI 设为 96（基准值），像素尺寸与 DIP 1:1 对应
+    bp.dpiX = 96.0f;
+    bp.dpiY = 96.0f;
+    if (FAILED(renderTarget_->CreateBitmap(
+            D2D1::SizeU(cache.width, cache.height),
+            cache.pixels.data(), stride, &bp,
+            d2dCoverBitmap_.GetAddressOf())) || !d2dCoverBitmap_) {
+        d2dCoverBitmap_.Reset();
+        return false;
+    }
+    if (!cache.blurPixels.empty() && cache.blurWidth > 0 && cache.blurHeight > 0) {
+        const UINT bStride = cache.blurWidth * 4;
+        if (cache.blurPixels.size() >= static_cast<size_t>(bStride) * cache.blurHeight &&
+            SUCCEEDED(renderTarget_->CreateBitmap(
+                D2D1::SizeU(cache.blurWidth, cache.blurHeight),
+                cache.blurPixels.data(), bStride, &bp,
+                blurredCoverBg_.GetAddressOf())) && blurredCoverBg_) {
+            blurredBgBitmapW_ = static_cast<float>(cache.blurWidth);
+            renderTarget_->CreateBitmapBrush(
+                blurredCoverBg_.Get(),
+                D2D1::BitmapBrushProperties(
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_EXTEND_MODE_CLAMP,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR),
+                D2D1::BrushProperties(1.0f, D2D1::Matrix3x2F::Identity()),
+                blurredBgBrush_.GetAddressOf());
+        }
+    }
+    coverThemeColor_ = cache.theme;
+    if (cardBackgroundBrush_) {
+        cardBackgroundBrush_->SetColor(coverThemeColor_);
+    }
+    // 封面已就位：直接完整显示，不重复 fade-in
+    coverFadingIn_ = false;
+    coverFadeAlpha_ = 1.0f;
+    coverCache_ = std::move(cache);
+    cachedCoverUrl_ = url;
+    return true;
+}
+
+void TaskbarRenderer::InvalidateLayoutCaches() {
+    // 字体变更 / 文本格式重建后，依赖旧格式的布局与测量缓存全部失效
+    cachedLayout_.Reset();
+    cachedKaraokeText_.clear();
+    cachedTextWidth_ = 0.0f;
+    cachedTextHeight_ = 0.0f;
+    cachedLayoutWidth_ = 0.0f;
+    cachedLayoutHeight_ = 0.0f;
+    cardKaraokeLayout_.Reset();
+    cardKaraokeText_.clear();
+    cardKaraokeAvailWidth_ = -1.0f;
+    cardKaraokeTextWidth_ = 0.0f;
+    cardMarqueeCur_.layout.Reset();
+    cardMarqueeCur_.text.clear();       // 强制按新字体重新测量
+    cardMarqueeCur_.textWidth = 0.0f;
+    verticalMarqueeText_.clear();
+    marqueeLastText_.clear();
+    marqueeTextWidth_ = 0.0f;
+    stardustLine_.clear();
+    lyricFadeLastText_.clear();
+    measureCache_ = MeasureCache{};
+    mediaTitleEllipsis_ = EllipsisCache{};
+    mediaArtistEllipsis_ = EllipsisCache{};
 }
 
 void TaskbarRenderer::RecreateBrushes() {
@@ -362,8 +460,12 @@ void TaskbarRenderer::RecreateBrushes() {
         ParseColor(settings_.cardHighlightColor.empty()
                        ? settings_.highlightColor : settings_.cardHighlightColor, 1.0f),
         cardHighlightBrush_.GetAddressOf());
-    // 封面位图已随旧 RT 失效（CreateRenderTarget 中重置），主题色回落默认灰蓝
+    // 封面位图已随旧 RT 失效（CreateRenderTarget 中重置）时，主题色回落默认灰蓝；
+    // 差量设置更新路径中封面位图仍有效，则沿用像素缓存中的主题色
     coverThemeColor_ = D2D1::ColorF(0.45f, 0.45f, 0.50f, 1.0f);
+    if (d2dCoverBitmap_ && !coverCache_.pixels.empty()) {
+        coverThemeColor_ = coverCache_.theme;
+    }
     renderTarget_->CreateSolidColorBrush(coverThemeColor_, cardBackgroundBrush_.GetAddressOf());
 
     // 媒体卡片画刷（参考 Win11 媒体浮窗的浅色主题；强调色沿用用户高亮色）
@@ -376,6 +478,14 @@ void TaskbarRenderer::RecreateBrushes() {
     renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.15f, 0.15f, 0.17f, 1.0f), mediaKnobBrush_.GetAddressOf());
     renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.08f, 0.10f, 1.0f), mediaIconBrush_.GetAddressOf());
     renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.05f), mediaHoverBrush_.GetAddressOf());
+
+    // 逐帧路径复用的画刷（此前在各自绘制函数中每帧 Create + Release）
+    hoverIconBrush_.Reset();
+    dragBorderBrush_.Reset();
+    coverFallbackBgBrush_.Reset();
+    coverFallbackFgBrush_.Reset();
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.9f), hoverIconBrush_.GetAddressOf());
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.3f, 0.6f, 1.0f, 0.6f), dragBorderBrush_.GetAddressOf());
 }
 
 void TaskbarRenderer::ReleasePresentResources() {
@@ -421,24 +531,53 @@ bool TaskbarRenderer::EnsurePresentResources() {
 }
 
 void TaskbarRenderer::ApplySettings(const AppearanceConfig& s) {
-    settings_ = s;
     cardTranslationMode_ = s.cardTranslationMode;
-    if (initialized_) {
-        textFormat_.Reset();
-        translationFormat_.Reset();
-        highlightBrush_.Reset();
-        stardustBrush_.Reset();
-        starGeometry_.Reset();
-        normalBrush_.Reset();
-        translationBrush_.Reset();
+
+    if (!initialized_) {
+        settings_ = s;
+        return;
+    }
+
+    // 差量更新：设置变更不再整体 Shutdown + Initialize（那会销毁/重建 D2D/DWrite/WIC
+    // 工厂、渲染目标与全部画刷，并导致封面重新下载解码，滑动条拖动时尤其浪费）。
+    // 仅重建真正受影响的资源。
+    const bool fontChanged =
+        settings_.fontFamily != s.fontFamily ||
+        settings_.cardFontFamily != s.cardFontFamily ||
+        settings_.fontSize != s.fontSize ||
+        settings_.cardFontSizeCurrent != s.cardFontSizeCurrent ||
+        settings_.cardFontSizeNext != s.cardFontSizeNext;
+    const bool colorChanged =
+        settings_.highlightColor != s.highlightColor ||
+        settings_.normalColor != s.normalColor ||
+        settings_.normalOpacity != s.normalOpacity ||
+        settings_.spectrumColor != s.spectrumColor ||
+        settings_.cardCurrentColor != s.cardCurrentColor ||
+        settings_.cardHighlightColor != s.cardHighlightColor;
+    // 窗口 DPI 变化（跨显示器移动）时文本格式/位图尺寸全部依赖 DPI，整体重建
+    const UINT currentDpi = hwnd_ ? ::GetDpiForWindow(hwnd_) : dpi_;
+    const bool dpiChanged = currentDpi != 0 && currentDpi != dpi_;
+
+    settings_ = s;
+
+    if (dpiChanged) {
         HWND h = hwnd_;
         Shutdown();
         Initialize(h);
-        // 强制下一帧重绘：设置变更后 lastState_ 已过期，
-        // 若不重置则 Render() 可能因 stateChanged==false 跳过绘制，
-        // 导致 layered window 仍显示旧帧（如封面关闭后仍可见）
-        lastState_ = RenderState{};
+    } else {
+        if (fontChanged) {
+            RecreateTextFormats();
+            InvalidateLayoutCaches();
+        }
+        if (fontChanged || colorChanged) {
+            RecreateBrushes();
+        }
     }
+
+    // 强制下一帧重绘：设置变更后 lastState_ 已过期，
+    // 若不重置则 Render() 可能因 stateChanged==false 跳过绘制，
+    // 导致 layered window 仍显示旧帧（如封面关闭后仍可见）
+    lastState_ = RenderState{};
 }
 
 void TaskbarRenderer::Shutdown() {
@@ -476,6 +615,26 @@ void TaskbarRenderer::Shutdown() {
     coverLayer_.Reset();
     coverClipGeo_.Reset();
     cachedCoverSize_ = -1.0f;
+    // 逐帧复用资源与布局/测量缓存一并释放，避免重建后引用失效的旧对象
+    fadeLayer_.Reset();
+    hoverIconBrush_.Reset();
+    dragBorderBrush_.Reset();
+    coverFallbackBgBrush_.Reset();
+    coverFallbackFgBrush_.Reset();
+    verticalBtnFormat_.Reset();
+    verticalBtnFormatSize_ = -1.0f;
+    coverCache_ = CoverPixelCache{};
+    InvalidateLayoutCaches();
+    // 归还复用缓冲的内存（歌词行长不确定，长期运行可能残留较大容量）
+    std::wstring().swap(wideBuf1_);
+    std::wstring().swap(wideBuf2_);
+    std::wstring().swap(wideBuf3_);
+    std::wstring().swap(wideBuf4_);
+    std::wstring().swap(lyricFadeOldText_);
+    std::wstring().swap(lyricFadeOldTrans_);
+    std::wstring().swap(lyricFadeLastText_);
+    hoverScratch_ = RenderState{};
+    cardScratch_ = RenderState{};
     cardNextFormat_.Reset();
     cardCurrentFormat_.Reset();
     cardFallbackFormat_.Reset();
@@ -508,8 +667,9 @@ void TaskbarRenderer::Resize(UINT width, UINT height, UINT dpi) {
     height_ = height;
     dpi_    = dpi;
     if (!useComposition_) ReleasePresentResources();
-    CreateRenderTarget();
-    RecreateBrushes();
+    // 重建渲染目标并尽量从像素缓存恢复封面，
+    // 避免任务栏宽度/卡片动态宽度变化时重新下载并解码封面
+    RecreateRenderTargetKeepCover();
     // 重建按钮文字格式（高度可能变化）
     btnFormat_.Reset();
     if (dwriteFactory_) {
@@ -612,21 +772,25 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
     // 悬停时用歌曲信息替换歌词显示，移开后自动恢复：
     //   双行（卡片）模式：第一行歌曲名，第二行歌手
     //   单行（卡拉OK）模式：仅歌曲名
-    RenderState hoveredState = stateIn;
-    if (hoveredState.isHovering) {
-        const std::string songName = !hoveredState.songName.empty()
-            ? hoveredState.songName : hoveredState.songTitle;
+    // 未悬停时不复制整个 RenderState（每帧复制全部字符串会造成持续堆分配抖动）；
+    // 悬停时写入成员缓冲 hoverScratch_，copy-assign 复用已分配容量。
+    const RenderState* statePtr = &stateIn;
+    if (stateIn.isHovering) {
+        const std::string& songName = !stateIn.songName.empty()
+            ? stateIn.songName : stateIn.songTitle;
         if (!songName.empty()) {
-            hoveredState.currentLine = songName;
-            hoveredState.currentTranslated.clear();
-            hoveredState.nextLine = cardMode ? hoveredState.artist : std::string();
-            hoveredState.nextTranslated.clear();
-            hoveredState.hasLyrics = true;
-            hoveredState.progress  = 0.0;  // 歌曲信息不做逐字高亮
-            hoveredState.showSongInfo = true;
+            hoverScratch_ = stateIn;
+            hoverScratch_.currentLine = songName;
+            hoverScratch_.currentTranslated.clear();
+            hoverScratch_.nextLine = cardMode ? stateIn.artist : std::string();
+            hoverScratch_.nextTranslated.clear();
+            hoverScratch_.hasLyrics = true;
+            hoverScratch_.progress  = 0.0;  // 歌曲信息不做逐字高亮
+            hoverScratch_.showSongInfo = true;
+            statePtr = &hoverScratch_;
         }
     }
-    const RenderState& state = hoveredState;
+    const RenderState& state = *statePtr;
 
     // 跑马灯状态机更新（仅 karaoke 模式）
     bool marqueeNeedsRedraw = false;
@@ -656,8 +820,10 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
             }
             const bool useTranslation = settings_.translationMode == "replace" &&
                 settings_.enableTranslation && !state.currentTranslated.empty();
-            const std::wstring marqueeText = Utf8ToWide(
+            // 复用缓冲转换（每帧调用，避免临时 wstring 的堆分配）
+            Utf8ToWideBuffer(wideBuf1_,
                 useTranslation ? state.currentTranslated : state.currentLine);
+            const std::wstring& marqueeText = wideBuf1_;
             const float glyphHeight = std::max(8.0f,
                 static_cast<float>(settings_.fontSize) * dpiScale * 1.15f);
             scrollOffset = UpdateVerticalMarquee(marqueeText, static_cast<float>(state.progress), glyphHeight,
@@ -706,8 +872,9 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
             // "dual" 模式下一行显示译文，当前行仍为原文，无需处理
         }
 
+        Utf8ToWideBuffer(wideBuf2_, dispCur);
         cardCurScroll.offset = UpdateCardMarquee(
-            cardMarqueeCur_, Utf8ToWide(dispCur), cardCurrentFormat_.Get(),
+            cardMarqueeCur_, wideBuf2_, cardCurrentFormat_.Get(),
             cardAvailWidth, cardBoxHeight, marqueeEnabled, state.progress,
             cardMarqueeNeedsRedraw);
         cardCurScroll.layout = cardMarqueeCur_.layout.Get();
@@ -724,10 +891,12 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
         const bool isReplaceEarly = (settings_.translationMode == "replace" &&
                                      settings_.enableTranslation &&
                                      !state.currentTranslated.empty());
-        const std::wstring fadeLineW = isReplaceEarly
-            ? Utf8ToWide(state.currentTranslated)
-            : Utf8ToWide(state.currentLine);
-        if (UpdateLyricFade(fadeLineW)) {
+        if (isReplaceEarly) {
+            Utf8ToWideBuffer(wideBuf1_, state.currentTranslated);
+        } else {
+            Utf8ToWideBuffer(wideBuf1_, state.currentLine);
+        }
+        if (UpdateLyricFade(wideBuf1_)) {
             kP3NeedsRedraw = true;
         }
         if (UpdateProgressSpring(state.progress, now)) {
@@ -799,29 +968,34 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
     if (cardMode) {
         // ═════ 卡片样式渲染路径 ═════
         if (state.hasLyrics && !state.currentLine.empty()) {
-            // 卡片模式翻译处理
-            RenderState cardState = state;
+            // 卡片模式翻译处理。仅在需要改写歌词行时复制状态（写入成员缓冲 cardScratch_，
+            // copy-assign 复用已分配容量；此前每帧无条件拷贝整个 RenderState）
+            const RenderState* cardState = &state;
             if (settings_.enableTranslation) {
                 if (cardTranslationMode_ == "replace") {
                     // 仅翻译：第1行=译文当前行，第2行=译文下一行
                     if (!state.currentTranslated.empty()) {
-                        cardState.currentLine = state.currentTranslated;
-                        cardState.nextLine = state.nextTranslated;
+                        cardScratch_ = state;
+                        cardScratch_.currentLine = state.currentTranslated;
+                        cardScratch_.nextLine = state.nextTranslated;
+                        cardState = &cardScratch_;
                     }
                 } else if (cardTranslationMode_ == "dual") {
                     // 原文+翻译：第1行=原文当前行，第2行=译文当前行
                     // 若当前行无翻译，回退为原文下一行
                     if (!state.currentTranslated.empty()) {
-                        cardState.nextLine = state.currentTranslated;
+                        cardScratch_ = state;
+                        cardScratch_.nextLine = state.currentTranslated;
+                        cardState = &cardScratch_;
                     }
                     // 无翻译时 cardState.nextLine 保持原值（原文下一行），无需额外处理
                 }
                 // "off"（仅原文）：不修改，cardState 保持原始双行
             }
             if (isVerticalTaskbar_) {
-                RenderCardStyleVertical(cardState);
+                RenderCardStyleVertical(*cardState);
             } else {
-                RenderCardStyle(cardState, cardCurScroll, cardNextScroll);
+                RenderCardStyle(*cardState, cardCurScroll, cardNextScroll);
             }
         } else if (state.isPlaying) {
             // 纯音乐：封面 + 频谱/文字
@@ -969,7 +1143,9 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
         }
 
         if (state.hasLyrics && !state.currentLine.empty()) {
-            const std::wstring lineW = Utf8ToWide(state.currentLine);
+            // 复用缓冲转换（每帧调用，避免临时 wstring 的堆分配）
+            Utf8ToWideBuffer(wideBuf1_, state.currentLine);
+            const std::wstring& lineW = wideBuf1_;
             const float* padPtr = &vertPaddingX;
             const float* padRightPtr = &baseRightPadding;
 
@@ -977,8 +1153,10 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
             const bool isReplaceMode = (settings_.translationMode == "replace" &&
                                         settings_.enableTranslation &&
                                         !state.currentTranslated.empty());
-            const std::wstring displayLine = isReplaceMode
-                ? Utf8ToWide(state.currentTranslated) : lineW;
+            if (isReplaceMode) {
+                Utf8ToWideBuffer(wideBuf2_, state.currentTranslated);
+            }
+            const std::wstring& displayLine = isReplaceMode ? wideBuf2_ : lineW;
             // 星尘跟唱与翻译显示互斥（参考实现语义：显示翻译时关闭星尘）
             const bool stardustAllowed = settings_.enableStardust &&
                                          !isReplaceMode &&
@@ -1010,8 +1188,8 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
                                                state.charProgress, songPositionMs,
                                                state.isPlaying, stardustAllowed);
                 if (settings_.enableTranslation && settings_.translationMode == "below" && !state.currentTranslated.empty()) {
-                    const std::wstring trW = Utf8ToWide(state.currentTranslated);
-                    DrawTranslatedText(trW, padPtr, fadeT, padRightPtr, translationLayoutOverride);
+                    Utf8ToWideBuffer(wideBuf3_, state.currentTranslated);
+                    DrawTranslatedText(wideBuf3_, padPtr, fadeT, padRightPtr, translationLayoutOverride);
                 }
             } else {
                 // 非 fade：正常渲染（使用弹簧平滑进度）
@@ -1022,8 +1200,8 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
                                                state.isPlaying, stardustAllowed);
 
                 if (settings_.enableTranslation && settings_.translationMode == "below" && !state.currentTranslated.empty()) {
-                    const std::wstring trW = Utf8ToWide(state.currentTranslated);
-                    DrawTranslatedText(trW, padPtr, 1.0f, padRightPtr, translationLayoutOverride);
+                    Utf8ToWideBuffer(wideBuf3_, state.currentTranslated);
+                    DrawTranslatedText(wideBuf3_, padPtr, 1.0f, padRightPtr, translationLayoutOverride);
                 }
             }
             // 歌词绘制完成后，在歌词上方绘制封面（覆盖延伸到封面区域的歌词文字）
@@ -1096,12 +1274,14 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
     // 拖动时绘制可见边框
     if (state.isDragging) {
         D2D1_RECT_F borderRect = D2D1::RectF(0, 0, static_cast<FLOAT>(width_), static_cast<FLOAT>(height_));
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dragBorderBrush;
-        renderTarget_->CreateSolidColorBrush(
-            D2D1::ColorF(0.3f, 0.6f, 1.0f, 0.6f),
-            dragBorderBrush.GetAddressOf());
-        if (dragBorderBrush) {
-            renderTarget_->DrawRectangle(borderRect, dragBorderBrush.Get(), 2.0f);
+        // 边框画刷常驻缓存（dragBorderBrush_，随渲染目标在 RecreateBrushes 中重建）
+        if (!dragBorderBrush_) {
+            renderTarget_->CreateSolidColorBrush(
+                D2D1::ColorF(0.3f, 0.6f, 1.0f, 0.6f),
+                dragBorderBrush_.GetAddressOf());
+        }
+        if (dragBorderBrush_) {
+            renderTarget_->DrawRectangle(borderRect, dragBorderBrush_.Get(), 2.0f);
         }
     }
 
@@ -1110,10 +1290,9 @@ void TaskbarRenderer::Render(const RenderState& stateIn) {
     if (SUCCEEDED(hr)) {
         PresentFrame();
     } else if (hr == D2DERR_RECREATE_TARGET) {
-        // 设备丢失：CreateRenderTarget 只重建 WIC 位图/渲染目标/封面缓存，
-        // 画刷等 RT 依赖资源也必须用新目标重建，否则后续每帧继续绘制失败
-        CreateRenderTarget();
-        RecreateBrushes();
+        // 设备丢失：渲染目标/画刷等 RT 依赖资源必须用新目标重建，
+        // 否则后续每帧继续绘制失败；封面尽量用像素缓存恢复，避免重新下载
+        RecreateRenderTargetKeepCover();
     }
 }
 

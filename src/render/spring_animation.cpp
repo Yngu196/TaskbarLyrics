@@ -10,17 +10,17 @@ namespace moekoe {
 
 bool TaskbarRenderer::UpdateLyricFade(const std::wstring& newText)
 {
-    // 首帧：新行文本入库，不做 fade
-    static std::wstring lastText;
-    if (lastText.empty()) {
-        lastText = newText;
+    // 首帧：新行文本入库，不做 fade。
+    //（此前为函数内 static：多个渲染器实例共享同一状态，且渲染器 Shutdown/Initialize 后不复位）
+    if (lyricFadeLastText_.empty()) {
+        lyricFadeLastText_ = newText;
         return false;
     }
 
     // 歌词行发生变化且新旧均非空 → 启动 fade
-    const bool lineChanged = (newText != lastText);
-    if (lineChanged && !newText.empty() && !lastText.empty()) {
-        lyricFadeOldText_ = lastText;
+    const bool lineChanged = (newText != lyricFadeLastText_);
+    if (lineChanged && !newText.empty()) {
+        lyricFadeOldText_ = lyricFadeLastText_;
 
         LARGE_INTEGER li, freq;
         ::QueryPerformanceCounter(&li);
@@ -28,7 +28,7 @@ bool TaskbarRenderer::UpdateLyricFade(const std::wstring& newText)
         lyricFadeStartTime_ = static_cast<double>(li.QuadPart) / static_cast<double>(freq.QuadPart);
         lyricFadeActive_ = true;
     }
-    lastText = newText;
+    lyricFadeLastText_ = newText;
 
     if (!lyricFadeActive_) {
         return false;

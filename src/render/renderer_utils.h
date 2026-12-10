@@ -12,6 +12,8 @@ namespace renderer_utils {
 
 // 兼容既有调用点：转换实现统一由 util/string_utils.h 提供。
 using moekoe::Utf8ToWide;
+// 复用缓冲版转换（每帧热路径使用，避免堆分配）
+using moekoe::Utf8ToWideBuffer;
 
 inline wchar_t FirstUtf8CharAsWide(const std::string& s) {
     if (s.empty()) return L'?';

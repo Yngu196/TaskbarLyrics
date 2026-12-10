@@ -35,6 +35,9 @@ public:
     // 返回归一化 [0,1] 的各频段幅度
     std::vector<float> GetSpectrum(int numBands = 32);
 
+    // 同上，但写入调用方缓冲（复用容量；未运行时清空 out），供每帧调用的渲染主循环使用
+    void CopySpectrum(int numBands, std::vector<float>& out);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

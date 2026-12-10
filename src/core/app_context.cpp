@@ -13,6 +13,7 @@
 #include "util/string_utils.h"
 
 #include <psapi.h>
+#include <malloc.h>
 
 #pragma comment(lib, "psapi.lib")
 
@@ -30,6 +31,48 @@ using moekoe::LogError;
 // 工具: 把 UTF-8 字符串限制到 Windows Tooltip 长度
 std::wstring ToTooltipWide(const std::string& s) {
     return Utf8ToWideTruncated(s, WINDOWS_TOOLTIP_MAX_LEN);
+}
+
+// PROCESS_MEMORY_COUNTERS_EX2 的本地定义（SDK 头文件按 NTDDI_WIN10_CU 门槛隐藏），
+// 提供 PrivateWorkingSetSize（即任务管理器"专用工作集"）与共享提交用量
+struct ProcessMemoryCountersEx2 : PROCESS_MEMORY_COUNTERS_EX {
+    SIZE_T  PrivateWorkingSetSize;
+    ULONG64 SharedCommitUsage;
+};
+
+// ═════ 内存回收辅助 ═════
+// 压缩 CRT 堆并清空进程工作集：把可回收的物理页归还给操作系统，
+// 使任务管理器中的内存占用回落。代价是下次访问这些页时有少量软缺页，
+// 因此只在"确定空闲"的时刻调用（设置窗口关闭后、长时间未播放时）。
+void TrimProcessMemory() {
+    ::_heapmin();  // 释放堆中空闲的段
+    ::SetProcessWorkingSetSize(::GetCurrentProcess(),
+                               static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+}
+
+namespace {
+
+// 空闲判定阈值：连续 10 分钟未播放才开始修剪
+constexpr ULONGLONG kIdleTrimDelayMs = 10 * 60 * 1000;
+// 空闲期间重复修剪的最小间隔（防止缓存增长后内存缓慢回升）
+constexpr ULONGLONG kIdleTrimIntervalMs = 60 * 60 * 1000;
+
+} // namespace
+
+void UpdateIdleMemoryTrim(AppContext& app, bool playing, bool popupVisible) {
+    const ULONGLONG now = ::GetTickCount64();
+    if (playing || popupVisible) {
+        app.idleSinceTick_ = 0;  // 任何播放/交互都会重置空闲计时
+        return;
+    }
+    if (app.idleSinceTick_ == 0) {
+        app.idleSinceTick_ = now;
+        return;
+    }
+    if (now - app.idleSinceTick_ < kIdleTrimDelayMs) return;
+    if (app.lastTrimTick_ != 0 && now - app.lastTrimTick_ < kIdleTrimIntervalMs) return;
+    app.lastTrimTick_ = now;
+    TrimProcessMemory();
 }
 
 // 应用渲染器配置（直接传递 AppearanceConfig，无需逐字段拷贝）
@@ -53,6 +96,11 @@ void ApplyRendererSettings(AppContext& app) {
 // 从 MsgWndProc 的 WM_TIMER / WM_FRAME_TICK 分支提取
 void HandleFrameTick(AppContext& app) {
     try {
+        // 首帧时间戳：供启动后一次性内存修剪计时
+        if (app.firstFrameTick_ == 0) {
+            app.firstFrameTick_ = ::GetTickCount64();
+        }
+
         // ═══════ 性能监控：帧计数累加 ═══════
         // 仅在 debug 模式下累加（避免非 debug 模式下无意义的原子操作）
         if (app.config && app.config->Advanced().debugLog) {
@@ -112,15 +160,22 @@ void HandleFrameTick(AppContext& app) {
 
         // 3. 从歌词解析器获取当前应渲染的状态
         if (app.parser && app.renderer) {
-            auto state = app.parser->GetCurrentRenderState();
+            // 复用帧状态缓冲：主循环 60Hz 调用，反复构造/析构 RenderState
+            //（约 10 个 std::string + 频谱向量）会持续产生堆分配/释放抖动
+            RenderState& state = app.frameState_;
+            app.parser->FillCurrentRenderState(state);
 
-            // 3.1 集成频谱数据（纯音乐播放时使用）
+            // 3.1 集成频谱数据（纯音乐播放时使用）。
+            // CopySpectrum 写入复用缓冲，未运行时内部会清空
+            if (app.spectrumCapture) {
+                app.spectrumCapture->CopySpectrum(
+                    app.config ? app.config->Appearance().spectrumNumBands : 32,
+                    state.spectrumBands);
+            }
             if (app.spectrumCapture && app.spectrumCapture->IsRunning()) {
-                state.spectrumBands = app.spectrumCapture->GetSpectrum(app.config->Appearance().spectrumNumBands);
-
                 // 频谱专用诊断：每秒记录一次状态，区分“纯音乐判定成功但采集为空”
                 // 与“采集已有数据但渲染被配置/尺寸过滤”两类问题。
-                if (app.config->Advanced().debugLog) {
+                if (app.config && app.config->Advanced().debugLog) {
                     static ULONGLONG lastSpectrumLog = 0;
                     const ULONGLONG nowSpectrumLog = ::GetTickCount64();
                     if (lastSpectrumLog == 0 || nowSpectrumLog - lastSpectrumLog >= 1000) {
@@ -211,13 +266,36 @@ void HandleFrameTick(AppContext& app) {
                 }
             }
 
-            // 5. 更新托盘提示文本（实时显示当前歌词）
+            // 5. 更新托盘提示文本（实时显示当前歌词）。
+            // 仅在歌词行变化时才转换并调用 Shell_NotifyIcon，
+            // 避免 60Hz 下每帧做 UTF-8→UTF-16 转换与 tooltip 更新
             if (app.tray && state.hasLyrics) {
-                auto tip = ToTooltipWide(state.currentLine);
-                if (!tip.empty()) {
-                    app.tray->SetTooltip(tip);
+                if (state.currentLine != app.lastTooltipLine_) {
+                    auto tip = ToTooltipWide(state.currentLine);
+                    if (!tip.empty()) {
+                        app.tray->SetTooltip(tip);
+                    }
+                    app.lastTooltipLine_ = state.currentLine;
                 }
             }
+
+            // 5.5 空闲内存回收：长时间未播放且无高频绘制的弹出窗口时修剪工作集
+            const bool popupVisible =
+                (app.mediaCard && app.mediaCard->IsVisible()) ||
+                (app.d2dSettingsWindow && app.d2dSettingsWindow->IsOpen());
+
+            // 启动后 30 秒执行一次一次性修剪：DWrite 共享工厂首次初始化会按需
+            // 映射本机全部已安装字体（数百台字体 = 数百 MB 的共享映射页，
+            // 表现为任务管理器中启动瞬间 200MB+ 的峰值，随后自然衰减）。
+            // 初始化完成后立即把这些冷映射页归还系统，之后由空闲回收路径接管。
+            if (app.firstFrameTick_ != 0 && !app.startupTrimDone_ && !popupVisible) {
+                if (::GetTickCount64() - app.firstFrameTick_ >= 30 * 1000) {
+                    app.startupTrimDone_ = true;
+                    TrimProcessMemory();
+                }
+            }
+
+            UpdateIdleMemoryTrim(app, state.isPlaying, popupVisible);
         }
 
         // ═══════ 6. 性能监控：定期汇总输出到日志 ═══════
@@ -237,15 +315,24 @@ void HandleFrameTick(AppContext& app) {
                 const double wsMsgRate = static_cast<double>(wsMsgs) / elapsedSec;
                 const int wsConn = app.wsClient ? (app.wsClient->IsConnected() ? 1 : 0) : -1;
 
-                // 工作集（Working Set）大小，反映进程实际占用的物理内存
-                double memMB = 0.0;
-                PROCESS_MEMORY_COUNTERS pmc{};
-                if (::GetProcessMemoryInfo(::GetCurrentProcess(), &pmc, sizeof(pmc))) {
+                // 工作集（Working Set）大小，反映进程实际占用的物理内存。
+                // 区分三类指标便于诊断内存来源：
+                //   mem   = 总工作集（含共享映射页，如 DWrite 按需映射的全部字体文件）
+                //   priv  = 专用工作集（进程独占的物理内存，任务管理器默认列）
+                //   commit= 提交量（私有虚拟内存）
+                double memMB = 0.0, privMB = 0.0, commitMB = 0.0;
+                ProcessMemoryCountersEx2 pmc{};
+                pmc.cb = sizeof(pmc);
+                if (::GetProcessMemoryInfo(::GetCurrentProcess(),
+                                           reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc),
+                                           sizeof(pmc))) {
                     memMB = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+                    privMB = static_cast<double>(pmc.PrivateWorkingSetSize) / (1024.0 * 1024.0);
+                    commitMB = static_cast<double>(pmc.PrivateUsage) / (1024.0 * 1024.0);
                 }
 
-                Log("[PERF] FPS=%.1f wsMsgRate=%.1f/s wsConn=%d mem=%.1fMB\n",
-                    fps, wsMsgRate, wsConn, memMB);
+                Log("[PERF] FPS=%.1f wsMsgRate=%.1f/s wsConn=%d mem=%.1fMB priv=%.1fMB commit=%.1fMB\n",
+                    fps, wsMsgRate, wsConn, memMB, privMB, commitMB);
 
                 // 重置统计窗口
                 app.perfFrameCount_ = 0;

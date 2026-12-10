@@ -50,7 +50,8 @@ void TaskbarRenderer::DrawMediaCardIcon(const wchar_t* icon, const D2D1_RECT_F& 
 
 void TaskbarRenderer::DrawMediaCardText(const std::wstring& text, IDWriteTextFormat* format,
                                         const D2D1_RECT_F& rect, ID2D1Brush* brush,
-                                        DWRITE_TEXT_ALIGNMENT alignment, bool ellipsis) {
+                                        DWRITE_TEXT_ALIGNMENT alignment, bool ellipsis,
+                                        EllipsisCache* ellipsisCache) {
     if (!renderTarget_ || !format || !brush || text.empty()) return;
 
     std::wstring draw = text;
@@ -69,15 +70,33 @@ void TaskbarRenderer::DrawMediaCardText(const std::wstring& text, IDWriteTextFor
             return metrics.widthIncludingTrailingWhitespace <= maxWidth;
         };
 
-        if (!fits(draw)) {
-            // 二分查找最长可容纳前缀，尾部补省略号
-            size_t lo = 0, hi = draw.size();
-            while (lo < hi) {
-                const size_t mid = (lo + hi + 1) / 2;
-                if (fits(draw.substr(0, mid) + L"\u2026")) lo = mid;
-                else hi = mid - 1;
+        // 截断结果缓存：文本/宽度/格式不变时直接复用上次结果，
+        // 避免可见期间每帧二分查找创建十余个 TextLayout
+        if (ellipsisCache && ellipsisCache->valid &&
+            ellipsisCache->format == format &&
+            std::abs(ellipsisCache->maxWidth - maxWidth) < 0.5f &&
+            std::abs(ellipsisCache->maxHeight - maxHeight) < 0.5f &&
+            ellipsisCache->src == text) {
+            draw = ellipsisCache->result;
+        } else {
+            if (!fits(draw)) {
+                // 二分查找最长可容纳前缀，尾部补省略号
+                size_t lo = 0, hi = draw.size();
+                while (lo < hi) {
+                    const size_t mid = (lo + hi + 1) / 2;
+                    if (fits(draw.substr(0, mid) + L"\u2026")) lo = mid;
+                    else hi = mid - 1;
+                }
+                draw = lo == 0 ? std::wstring(L"\u2026") : draw.substr(0, lo) + L"\u2026";
             }
-            draw = lo == 0 ? std::wstring(L"\u2026") : draw.substr(0, lo) + L"\u2026";
+            if (ellipsisCache) {
+                ellipsisCache->src = text;
+                ellipsisCache->result = draw;
+                ellipsisCache->maxWidth = maxWidth;
+                ellipsisCache->maxHeight = maxHeight;
+                ellipsisCache->format = format;
+                ellipsisCache->valid = true;
+            }
         }
     }
 
@@ -130,12 +149,14 @@ void TaskbarRenderer::RenderMediaCard(const RenderState& state, int hoverButton,
     const std::wstring titleW = songNameW.empty() ? L"未知歌曲" : songNameW;
     DrawMediaCardText(titleW, mediaTitleFormat_.Get(),
                       D2D1::RectF(L.textX, L.titleTop, L.textRight, L.titleTop + L.titleHeight),
-                      mediaTextBrush_.Get(), DWRITE_TEXT_ALIGNMENT_LEADING);
+                      mediaTextBrush_.Get(), DWRITE_TEXT_ALIGNMENT_LEADING,
+                      /*ellipsis=*/true, &mediaTitleEllipsis_);
 
     const std::wstring artistW = state.artist.empty() ? L"未知歌手" : Utf8ToWide(state.artist);
     DrawMediaCardText(artistW, mediaArtistFormat_.Get(),
                       D2D1::RectF(L.textX, L.artistTop, L.textRight, L.artistTop + L.artistHeight),
-                      mediaSubTextBrush_.Get(), DWRITE_TEXT_ALIGNMENT_LEADING);
+                      mediaSubTextBrush_.Get(), DWRITE_TEXT_ALIGNMENT_LEADING,
+                      /*ellipsis=*/true, &mediaArtistEllipsis_);
 
     // ── 控制按钮：三个纯图标（参考图无实心圆底），悬停时淡圆形填充 ──
     const float cy = L.controlsCy;
@@ -211,8 +232,8 @@ void TaskbarRenderer::RenderMediaCard(const RenderState& state, int hoverButton,
     if (SUCCEEDED(hr)) {
         PresentToLayeredWindow();
     } else if (hr == D2DERR_RECREATE_TARGET) {
-        CreateRenderTarget();
-        RecreateBrushes();
+        // 设备丢失：重建渲染目标并尽量用像素缓存恢复封面
+        RecreateRenderTargetKeepCover();
     }
 }
 

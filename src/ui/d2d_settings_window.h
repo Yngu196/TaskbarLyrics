@@ -50,6 +50,9 @@ public:
     // 关闭窗口
     void Close();
 
+    // 窗口是否处于打开状态（主循环据此判断是否需要让出空闲内存回收）
+    bool IsOpen() const;
+
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -111,6 +114,10 @@ private:
     void ExecuteButtonAction(ui::Button* btn);
     void OnMouseMoveV2(int x, int y);
     void OnMouseUpV2(int x, int y);
+
+    // 释放仅窗口存活期间需要的资源（幂等）：页面控件树、弹窗引用状态、D2D/DWrite 资源。
+    // WM_DESTROY（含外部销毁路径）与 Close() 共用，确保关闭后内存完全回落。
+    void ReleaseTransientResources();
 
     // ═══════════════════════════════
     // 窗口状态

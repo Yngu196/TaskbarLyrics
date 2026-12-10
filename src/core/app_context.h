@@ -38,6 +38,19 @@ struct AppContext {
     // 动态卡片宽度缩回滞回计时器
     ULONGLONG                shrinkStartTick_{0};
 
+    // 主循环复用的帧状态缓冲（每帧 FillCurrentRenderState 写入，
+    // 复用字符串/频谱容量，避免 60Hz 下反复堆分配）
+    RenderState              frameState_;
+
+    // 托盘歌词提示去重：仅当前歌词行变化时才转换并 SetTooltip
+    std::string              lastTooltipLine_;
+
+    // 空闲内存回收状态（见 UpdateIdleMemoryTrim）
+    ULONGLONG                idleSinceTick_{0};   // 首次观测到非播放的时刻
+    ULONGLONG                lastTrimTick_{0};    // 上次修剪工作集的时刻
+    ULONGLONG                firstFrameTick_{0};  // 首帧时间戳（启动 30s 后做一次性修剪）
+    bool                     startupTrimDone_{false};
+
     // debug 模式性能监控计数器（仅当 config.debugLog 时启用）
     // 每隔 PERF_STATS_INTERVAL_MS 毫秒汇总一次并写入 debug.log
     ULONGLONG                perfLastTick_{0};      // 上次统计的时间戳（GetTickCount64）
@@ -70,5 +83,13 @@ void HandleFrameTick(AppContext& app);
 
 // 悬停/拖动重绘请求处理（WM_RENDER_UPDATE）
 void HandleRenderUpdate(AppContext& app);
+
+// 空闲内存回收：长时间未播放且无弹出窗口时修剪进程工作集（堆压缩 + WorkingSet 释放）。
+// playing：当前是否正在播放；popupVisible：媒体卡片/设置窗口等高频绘制窗口是否可见。
+void UpdateIdleMemoryTrim(AppContext& app, bool playing, bool popupVisible);
+
+// 释放可归还给操作系统的内存：压缩 CRT 堆 + 清空进程工作集。
+// 用于设置窗口关闭后与长时间空闲时，让任务管理器中的内存占用回落。
+void TrimProcessMemory();
 
 } // namespace moekoe

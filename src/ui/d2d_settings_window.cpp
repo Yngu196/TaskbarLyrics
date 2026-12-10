@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cwchar>
 #include <dwmapi.h>
+#include <malloc.h>     // _heapmin：关闭设置窗口时把空闲堆内存归还系统
 #include <shobjidl.h>   // IFileSaveDialog / IFileOpenDialog
 #include <windowsx.h>  // GET_X_LPARAM / GET_Y_LPARAM
 
@@ -303,22 +304,45 @@ bool D2DSettingsWindow::Show(HINSTANCE hInstance, HWND parent, const Config& cur
     return true;
 }
 
-void D2DSettingsWindow::Close() {
+bool D2DSettingsWindow::IsOpen() const {
+    return hwnd_ != nullptr && ::IsWindow(hwnd_);
+}
+
+void D2DSettingsWindow::ReleaseTransientResources() {
+    // 释放仅窗口存活期间需要的资源（幂等）：
+    // 页面控件树、弹窗引用状态、D2D/DWrite 资源。
+    // WM_DESTROY（含外部销毁窗口的路径）与 Close() 共用。
     StopAnimationTimer();
-    // 悬停/按下指针指向页面内部控件，页面即将随窗口销毁而释放；
+    // 悬停/按下指针指向页面内部控件，页面即将释放；
     // 窗口对象本身持久存在，不清空的话下次打开会悬空引用已释放的旧控件
     capturedElement_ = nullptr;
     hoveredElement_ = nullptr;
+    // 颜色/字体选择器的目标行同样随页面释放；弹窗激活状态一并复位，
+    // 避免残留 SetCapture（拾取器在窗口销毁后不再有目标）
+    activeColorRow_ = nullptr;
+    fontPickerTargetId_.clear();
+    if (colorPicker_.IsActive()) colorPicker_.Deactivate(hwnd_);
+    if (fontPicker_.IsActive()) fontPicker_.Deactivate(hwnd_);
+    hoverFooterIndex_ = -1;
+    pressedFooterIndex_ = -1;
+    // 页面控件树整体释放（Slider 等控件内部持有绑定渲染目标的画刷）
+    pages_.clear();
+    navView_.reset();
+    ShutdownD2D();
+}
+
+void D2DSettingsWindow::Close() {
     if (hwnd_) {
-        DestroyWindow(hwnd_);
+        DestroyWindow(hwnd_);   // WM_DESTROY → ReleaseTransientResources 释放页面树与 D2D 资源
         hwnd_ = nullptr;
     }
-    ShutdownD2D();
+    ReleaseTransientResources();
 
     // 释放设置界面持有的共享 DWrite 工厂与字体格式缓存，
     // 并修剪工作集，避免关闭后内存占用迟迟不回落
     moekoe::ui::ReleaseSharedUIDWriteFactory();
     ReleaseFontPickerCaches();
+    ::_heapmin();  // 释放 CRT 堆中空闲的段，让已释放的设置页控件内存真正归还系统
     SetProcessWorkingSetSize(GetCurrentProcess(),
                              static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 }
@@ -1135,8 +1159,9 @@ LRESULT CALLBACK D2DSettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, 
         return 0;
 
     case WM_DESTROY:
-        // 兜底：确保 hwnd_ 置空（防止系统路径绕过 Close 时 hwnd_ 残留）
-        if (self) self->hwnd_ = nullptr;
+        // 兜底：窗口被外部销毁（如所有者窗口先销毁）时也完整释放
+        // 页面树 / 弹窗状态 / D2D 资源，避免资源滞留与悬空指针
+        if (self) self->ReleaseTransientResources();
         return 0;
 
     default:
@@ -1383,6 +1408,10 @@ void D2DSettingsWindow::DrawV2() {
         InitD2D();
         BuildPages(currentConfig_);
         ArrangeUI();
+        // 重建后旧的悬停/捕获指针指向已被 BuildPages 释放的控件，必须清空
+        capturedElement_ = nullptr;
+        hoveredElement_ = nullptr;
+        activeColorRow_ = nullptr;
     }
 }
 
@@ -1664,6 +1693,47 @@ void D2DSettingsWindow::OnMouseDownV2(int x, int y) {
 }
 
 void D2DSettingsWindow::OnMouseMoveV2(int x, int y) {
+    // ── 悬停状态快照：仅在状态真正变化时于函数尾部触发重绘 ──
+    // 鼠标移动以高频触发，此前每次移动都整窗重绘（一次 DrawV2 会创建上百个
+    // COM 画刷/文本布局）；而大多数移动只是改变命中点，不影响任何悬停状态。
+    const bool hoverCloseOld = hoverClose_;
+    const bool hoverMaxOld = hoverMax_;
+    const bool hoverMinOld = hoverMin_;
+    const int footerOld = hoverFooterIndex_;
+    ui::UIElement* hoveredOld = hoveredElement_;
+    constexpr int kDropUnset = INT_MIN;   // "无展开下拉"哨兵
+    int dropIndexOld = kDropUnset, tpIndexOld = kDropUnset;
+    bool sliderDraggingOld = false;
+    float sliderValueOld = 0.0f;
+    bool btnPressedOld = false;
+    // 递归遍历控件树收集悬停相关状态（std::function 以支持递归）
+    const std::function<void(ui::UIElement*, int*, int*, bool*, float*)> scanHover =
+        [&](ui::UIElement* node, int* dropIndex, int* tpIndex,
+            bool* sliderDragging, float* sliderValue) {
+        if (!node) return;
+        for (auto& child : node->Children()) {
+            scanHover(child.get(), dropIndex, tpIndex, sliderDragging, sliderValue);
+        }
+        if (auto* c = dynamic_cast<ui::ComboBox*>(node)) {
+            if (c->dropped && *dropIndex == kDropUnset) *dropIndex = c->hoveredDropIndex_;
+        } else if (auto* t = dynamic_cast<ui::ThemePresets*>(node)) {
+            if (*tpIndex == kDropUnset) *tpIndex = t->hoveredIndex;
+        } else if (auto* s = dynamic_cast<ui::Slider*>(node)) {
+            if (s->dragging) { *sliderDragging = true; *sliderValue = s->value; }
+        }
+    };
+    const auto snapshotHover = [&](int* dropIndex, int* tpIndex,
+                                   bool* sliderDragging, float* sliderValue) {
+        if (navView_) scanHover(navView_.get(), dropIndex, tpIndex, sliderDragging, sliderValue);
+        if (currentPage_ >= 0 && currentPage_ < static_cast<int>(pages_.size())) {
+            scanHover(pages_[currentPage_].get(), dropIndex, tpIndex, sliderDragging, sliderValue);
+        }
+    };
+    snapshotHover(&dropIndexOld, &tpIndexOld, &sliderDraggingOld, &sliderValueOld);
+    if (auto* capBtn0 = dynamic_cast<ui::Button*>(capturedElement_)) {
+        btnPressedOld = capBtn0->pressed;
+    }
+
     // 标题栏按钮悬停检测
     hoverClose_  = PtInRect(&closeBtnRect_, {x, y});
     hoverMax_    = PtInRect(&maxBtnRect_, {x, y});
@@ -1673,7 +1743,14 @@ void D2DSettingsWindow::OnMouseMoveV2(int x, int y) {
     hoverFooterIndex_ = HitFooter(x, y);
     if (hoverFooterIndex_ >= 0) {
         hoveredElement_ = nullptr;
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        const bool changed = (hoverFooterIndex_ != footerOld) ||
+                             (hoverClose_ != hoverCloseOld) ||
+                             (hoverMax_ != hoverMaxOld) ||
+                             (hoverMin_ != hoverMinOld) ||
+                             (hoveredOld != nullptr);
+        if (changed) {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         return;
     }
 
@@ -1773,7 +1850,28 @@ void D2DSettingsWindow::OnMouseMoveV2(int x, int y) {
         }
     }
 
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    // 与函数开头的快照比较，仅悬停/拖动相关状态真正变化时才触发整窗重绘
+    int dropIndexNew = kDropUnset, tpIndexNew = kDropUnset;
+    bool sliderDraggingNew = false;
+    float sliderValueNew = 0.0f;
+    snapshotHover(&dropIndexNew, &tpIndexNew, &sliderDraggingNew, &sliderValueNew);
+    bool btnPressedNew = false;
+    if (auto* capBtn2 = dynamic_cast<ui::Button*>(capturedElement_)) {
+        btnPressedNew = capBtn2->pressed;
+    }
+
+    const bool hoverChanged =
+        (hoverClose_ != hoverCloseOld) || (hoverMax_ != hoverMaxOld) ||
+        (hoverMin_ != hoverMinOld) || (hoverFooterIndex_ != footerOld) ||
+        (hoveredElement_ != hoveredOld) ||
+        (dropIndexNew != dropIndexOld) || (tpIndexNew != tpIndexOld) ||
+        (sliderDraggingNew != sliderDraggingOld) ||
+        (sliderDraggingNew && sliderValueNew != sliderValueOld) ||
+        (btnPressedNew != btnPressedOld);
+    // 颜色/字体选择器打开期间内部状态可能随移动变化，保持每次重绘
+    if (hoverChanged || colorPicker_.IsActive() || fontPicker_.IsActive()) {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
 }
 
 void D2DSettingsWindow::ExecuteButtonAction(ui::Button* btn) {

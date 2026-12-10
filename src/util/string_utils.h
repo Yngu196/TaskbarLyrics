@@ -31,6 +31,24 @@ inline std::string WideToUtf8(const std::wstring& ws) {
     return out;
 }
 
+// UTF-8 → 宽字符，写入调用方缓冲（等价于 buf = Utf8ToWide(s)，但 resize 会复用已有容量）。
+// 供每帧调用的热路径使用，避免反复堆分配/释放。按字节长度转换，保留内嵌 NUL。
+inline void Utf8ToWideBuffer(std::wstring& buf, const std::string& s) {
+    if (s.empty()) {
+        buf.clear();
+        return;
+    }
+    const int len = ::MultiByteToWideChar(
+        CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (len <= 0) {
+        buf.clear();
+        return;
+    }
+    buf.resize(static_cast<size_t>(len));
+    ::MultiByteToWideChar(CP_UTF8, 0, s.data(),
+                          static_cast<int>(s.size()), buf.data(), len);
+}
+
 // UTF-8 → 宽字符，限制输出宽字符数（Windows Tooltip 上限 127）。
 inline std::wstring Utf8ToWideTruncated(const std::string& s, size_t maxChars) {
     std::wstring out = Utf8ToWide(s);

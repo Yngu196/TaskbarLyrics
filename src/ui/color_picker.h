@@ -12,6 +12,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <windows.h>
+#include <wrl/client.h>
 
 #include <string>
 #include <vector>
@@ -86,6 +87,18 @@ private:
     RECT confirmRect_{};       // 确定按钮区域
     RECT presetRect_{};        // 预设色板整体区域
     std::vector<RECT> presetSwatchRects_{}; // 各预设色块区域
+
+    // ═════ 色板/亮度条位图缓存 ═════
+    // 拖动调色时每帧重绘整块 180×180 像素缓冲；位图内容只依赖当前亮度
+    //（网格）或色相+饱和度（亮度条），参数不变时直接复用。
+    // 位图绑定创建它的渲染目标，RT 变化（D2DERR_RECREATE_TARGET）后重建。
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> gridBitmap_;
+    ID2D1RenderTarget* gridRt_{nullptr};
+    float gridLum_{-1.0f};
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> barBitmap_;
+    ID2D1RenderTarget* barRt_{nullptr};
+    float barHue_{-1.0f};
+    float barSat_{-1.0f};
 };
 
 } // namespace moekoe

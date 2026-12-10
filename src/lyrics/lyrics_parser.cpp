@@ -203,7 +203,21 @@ int LyricsParser::FindLineIndex(double currentTimeSec) const {
 
 RenderState LyricsParser::GetCurrentRenderState() const {
     RenderState out;
+    FillCurrentRenderState(out);
+    return out;
+}
+
+void LyricsParser::FillCurrentRenderState(RenderState& out) const {
     std::lock_guard<std::mutex> lock(mutex_);
+
+    // 复用缓冲：显式重置所有"有则赋值、无则保持默认"的字段，保证与全新对象等价
+    out.currentLineIndex = -1;
+    out.progress         = 0.0;
+    out.charProgress     = 0.0;
+    out.currentLine.clear();
+    out.currentTranslated.clear();
+    out.nextLine.clear();
+    out.nextTranslated.clear();
 
     out.isPlaying   = state_.isPlaying;
     // 封面/歌曲名属于播放器状态，与歌词是否存在无关：
@@ -230,7 +244,7 @@ RenderState LyricsParser::GetCurrentRenderState() const {
 
     if (!lyrics_.valid || lyrics_.lines.empty()) {
         out.hasLyrics = false;
-        return out;
+        return;
     }
     out.hasLyrics = true;
 
@@ -238,7 +252,7 @@ RenderState LyricsParser::GetCurrentRenderState() const {
     // 交由上层渲染频谱而非文字
     if (allInstrumental_) {
         out.hasLyrics = false;
-        return out;
+        return;
     }
 
     const int idx = FindLineIndex(effectiveTime);
@@ -250,7 +264,7 @@ RenderState LyricsParser::GetCurrentRenderState() const {
             out.currentLine      = line.text;
             out.currentTranslated= line.translated;
         }
-        return out;
+        return;
     }
 
     const auto& line = lyrics_.lines[idx];
@@ -316,7 +330,7 @@ RenderState LyricsParser::GetCurrentRenderState() const {
         }
     }
 
-    return out;
+    return;
 }
 
 // ---- LRC 解析(备用方案，支持双语) ----

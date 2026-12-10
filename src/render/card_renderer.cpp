@@ -104,6 +104,7 @@ bool DownloadCoverToMemory(const std::string& url,
 } // namespace
 
 using renderer_utils::Utf8ToWide;
+using renderer_utils::Utf8ToWideBuffer;
 using renderer_utils::FirstUtf8CharAsWide;
 using renderer_utils::GetCurrentTimeSeconds;
 
@@ -118,6 +119,21 @@ float TaskbarRenderer::MeasureCardLyricsWidth(const std::string& curLine,
     const float coverSizePx = static_cast<float>(settings_.coverSize) * dpiScale;
     const float gapPx = static_cast<float>(settings_.cardGap) * dpiScale;
     const float padding = constants::TEXT_PADDING_X * dpiScale;
+
+    // 结果缓存：主循环在"卡片 + 动态宽度"模式下每帧调用本函数，
+    // 仅在文本或任一布局参数变化时才重新创建 TextLayout 测量
+    //（此前每帧创建 2 个 IDWriteTextLayout + 2 次字符串转换）。
+    MeasureCache& mc = measureCache_;
+    IDWriteTextFormat* const curFormat = cardCurrentFormat_.Get();
+    IDWriteTextFormat* const nextFormat = cardNextFormat_.Get();
+    if (mc.valid &&
+        mc.curFormat == curFormat && mc.nextFormat == nextFormat &&
+        mc.dpi == static_cast<float>(dpi_) &&
+        mc.coverSize == coverSizePx && mc.gap == gapPx && mc.padding == padding &&
+        mc.enableCover == settings_.enableCover &&
+        mc.curLine == curLine && mc.nextLine == nextLine) {
+        return mc.result;
+    }
 
     auto measureLine = [this](const std::wstring& line, IDWriteTextFormat* format) -> float {
         if (line.empty() || !format) return 0.0f;
@@ -138,14 +154,26 @@ float TaskbarRenderer::MeasureCardLyricsWidth(const std::string& curLine,
     float nextWidthPx = measureLine(nextW, cardNextFormat_.Get());
 
     float maxTextWidthPx = std::max(curWidthPx, nextWidthPx);
-    if (maxTextWidthPx <= 0.0f) return 0.0f;
-
     // 总宽 = 左内边距 + [封面 + 间距] + 文本 + 右内边距
     float coverPart = settings_.enableCover ? (coverSizePx + gapPx) : 0.0f;
     float totalPx = padding * 2.0f + coverPart + maxTextWidthPx;
 
     // 返回 DIP 单位（调用方使用 DIP）
-    return totalPx / dpiScale;
+    float result = maxTextWidthPx > 0.0f ? (totalPx / dpiScale) : 0.0f;
+
+    mc = MeasureCache{};
+    mc.curLine = curLine;
+    mc.nextLine = nextLine;
+    mc.curFormat = curFormat;
+    mc.nextFormat = nextFormat;
+    mc.dpi = static_cast<float>(dpi_);
+    mc.coverSize = coverSizePx;
+    mc.gap = gapPx;
+    mc.padding = padding;
+    mc.enableCover = settings_.enableCover;
+    mc.result = result;
+    mc.valid = true;
+    return result;
 }
 
 // 卡片背景：毛玻璃封面 + 半透明主题色叠加。
@@ -200,8 +228,11 @@ void TaskbarRenderer::RenderCardStyle(const RenderState& state,
 
     if (lyricsWidth <= 10.0f) return;
 
-    std::wstring curW = Utf8ToWide(state.currentLine);
-    std::wstring nextW = Utf8ToWide(state.nextLine);
+    // 复用缓冲转换（卡片模式每帧调用，避免临时 wstring 的堆分配）
+    Utf8ToWideBuffer(wideBuf1_, state.currentLine);
+    Utf8ToWideBuffer(wideBuf2_, state.nextLine);
+    const std::wstring& curW = wideBuf1_;
+    const std::wstring& nextW = wideBuf2_;
     const float h = static_cast<float>(height_);
     const float halfH = h * 0.50f;
 
@@ -226,8 +257,9 @@ void TaskbarRenderer::RenderCardStyle(const RenderState& state,
         const float inOffset = (1.0f - math::EaseOutBack(t)) * halfH;
         const float fadeInAlpha = math::EaseOutCubic(std::min(t / 0.85f, 1.0f));
 
-        std::wstring oldCurW = Utf8ToWide(cardPrevCurrentLine_);
-        std::wstring oldNextW = Utf8ToWide(cardPrevNextLine_);
+        // 旧当前行直接消失（无淡出动画），无需转换
+        Utf8ToWideBuffer(wideBuf3_, cardPrevNextLine_);
+        const std::wstring& oldNextW = wideBuf3_;
 
         // ── 裁剪到歌词区域，避免文本溢出 ──
         D2D1_RECT_F clipRect = D2D1::RectF(lyricsX, 0.0f, lyricsX + lyricsWidth, h);
@@ -315,8 +347,11 @@ void TaskbarRenderer::RenderCardStyleVertical(const RenderState& state) {
 
     if (lyricsWidth <= 10.0f) return;
 
-    std::wstring curW = Utf8ToWide(state.currentLine);
-    std::wstring nextW = Utf8ToWide(state.nextLine);
+    // 复用缓冲转换（每帧调用）
+    Utf8ToWideBuffer(wideBuf1_, state.currentLine);
+    Utf8ToWideBuffer(wideBuf2_, state.nextLine);
+    const std::wstring& curW = wideBuf1_;
+    const std::wstring& nextW = wideBuf2_;
 
     // 垂直布局的剩余空间位于封面下方。不能复用 DrawCardLyrics：该函数按
     // 整个窗口高度的 1/2 分行，lyricsTop 非零时第二行会被推到窗口外。
@@ -356,8 +391,10 @@ void TaskbarRenderer::RenderCardStyleVertical(const RenderState& state) {
         const float fadeOutAlpha = std::max(0.0f, (1.0f - t) * (1.0f - t));
         const float fadeInAlpha = math::EaseOutCubic(std::min(t / 0.85f, 1.0f));
 
-        std::wstring oldCurW = Utf8ToWide(cardPrevCurrentLine_);
-        std::wstring oldNextW = Utf8ToWide(cardPrevNextLine_);
+        Utf8ToWideBuffer(wideBuf3_, cardPrevCurrentLine_);
+        const std::wstring& oldCurW = wideBuf3_;
+        Utf8ToWideBuffer(wideBuf4_, cardPrevNextLine_);
+        const std::wstring& oldNextW = wideBuf4_;
 
         // 旧内容淡出；新内容在原位置淡入，避免窄窗口中的位移动画越界。
         drawVerticalLine(oldCurW, lyricsTop, lyricsMid, true, fadeOutAlpha);
@@ -397,6 +434,8 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
         d2dCoverBitmap_.Reset();       // 立即清除旧位图，切歌瞬间显示兜底符号
         coverFadingIn_ = false;        // 重置 fade-in 状态，下次封面到位时重新触发
         coverFadeAlpha_ = 1.0f;
+        // 像素缓存对应的是上一首歌的封面，一并释放
+        coverCache_ = CoverPixelCache{};
         {
             // 排空无锁队列中可能残留的旧封面数据
             std::vector<uint8_t> stale;
@@ -505,7 +544,11 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
                                 const UINT stride = w * 4; // BGRA = 4 bytes/pixel
                                 const UINT bufSize = stride * h;
 
-                                std::vector<BYTE> pixels(bufSize);
+                                // 解码结果直接写入封面像素缓存（渲染目标无关）：
+                                // 之后窗口尺寸变化 / 设置变更导致渲染目标重建时，
+                                // 可直接据此重建位图，无需重新下载 + 解码原图。
+                                std::vector<BYTE>& pixels = coverCache_.pixels;
+                                pixels.assign(static_cast<size_t>(bufSize), 0);
                                 hr = converter->CopyPixels(nullptr, stride,
                                                           static_cast<UINT>(pixels.size()),
                                                           pixels.data());
@@ -528,6 +571,9 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
                                         stride,
                                         &bp,
                                         d2dCoverBitmap_.GetAddressOf());
+                                    // 像素已成功解码，记录缓存尺寸（位图创建失败时也可据此重试重建）
+                                    coverCache_.width = w;
+                                    coverCache_.height = h;
 
                                     // ═════ P1-①: 从封面像素提取主色调（色相桶投票） ═════
                                     // 缩略采样：每 4px 一个样本，减少 CPU 开销。
@@ -593,6 +639,7 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
                                         if (cardBackgroundBrush_) {
                                             cardBackgroundBrush_->SetColor(coverThemeColor_);
                                         }
+                                        coverCache_.theme = coverThemeColor_;
                                         if (debugLog_) Log("[COVER] Theme extracted: RGB(%.2f,%.2f,%.2f) bin=%d\n",
                                             coverThemeColor_.r, coverThemeColor_.g, coverThemeColor_.b, bestBin);
                                     }
@@ -608,7 +655,8 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
 
                                     // ═════ P1-④: 创建柔焦背景 ═════
                                     // 将封面缩放到 32×32 小尺寸 → D2D 位图画刷 → 拉伸铺满卡片
-                                    // 利用双线性插值产生自然柔焦效果，无需 D2D 1.1
+                                    // 利用双线性插值产生自然柔焦效果，无需 D2D 1.1。
+                                    // 小图像素同时写入 coverCache_.blurPixels，供渲染目标重建后直接复用。
                                     blurredCoverBg_.Reset();
                                     blurredBgBrush_.Reset();
                                     blurredBgBitmapW_ = 0.0f;
@@ -622,10 +670,38 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
                                                 constants::COVER_BLUR_SAMPLE_SIZE,
                                                 WICBitmapInterpolationModeHighQualityCubic);
                                         }
+                                        Microsoft::WRL::ComPtr<IWICFormatConverter> blurConverter;
                                         if (SUCCEEDED(hr)) {
-                                            hr = renderTarget_->CreateBitmapFromWicBitmap(
-                                                blurScaler.Get(), nullptr,
-                                                blurredCoverBg_.GetAddressOf());
+                                            hr = wicFactory_->CreateFormatConverter(blurConverter.GetAddressOf());
+                                            if (SUCCEEDED(hr)) {
+                                                hr = blurConverter->Initialize(
+                                                    blurScaler.Get(),
+                                                    GUID_WICPixelFormat32bppPBGRA,
+                                                    WICBitmapDitherTypeNone,
+                                                    nullptr, 0.0,
+                                                    WICBitmapPaletteTypeCustom);
+                                            }
+                                        }
+                                        if (SUCCEEDED(hr)) {
+                                            UINT bw = 0, bh = 0;
+                                            blurConverter->GetSize(&bw, &bh);
+                                            const UINT bStride = bw * 4;
+                                            coverCache_.blurPixels.assign(static_cast<size_t>(bStride) * bh, 0);
+                                            hr = blurConverter->CopyPixels(nullptr, bStride,
+                                                                          static_cast<UINT>(coverCache_.blurPixels.size()),
+                                                                          coverCache_.blurPixels.data());
+                                            if (SUCCEEDED(hr)) {
+                                                hr = renderTarget_->CreateBitmap(
+                                                    D2D1::SizeU(bw, bh),
+                                                    coverCache_.blurPixels.data(),
+                                                    bStride,
+                                                    &bp,
+                                                    blurredCoverBg_.GetAddressOf());
+                                                if (SUCCEEDED(hr)) {
+                                                    coverCache_.blurWidth = bw;
+                                                    coverCache_.blurHeight = bh;
+                                                }
+                                            }
                                         }
                                         if (SUCCEEDED(hr) && blurredCoverBg_) {
                                             blurredBgBitmapW_ = blurredCoverBg_->GetSize().width;
@@ -639,6 +715,12 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
                                                     1.0f,
                                                     D2D1::Matrix3x2F::Identity()),
                                                 blurredBgBrush_.GetAddressOf());
+                                        } else {
+                                            // 柔焦背景不可用：不留半成品像素
+                                            coverCache_.blurPixels.clear();
+                                            coverCache_.blurPixels.shrink_to_fit();
+                                            coverCache_.blurWidth = coverCache_.blurHeight = 0;
+                                            blurredCoverBg_.Reset();
                                         }
                                     }
                                 }
@@ -709,22 +791,25 @@ void TaskbarRenderer::DrawCoverArt(const std::string& url, wchar_t fallbackChar,
         // 无封面时重置 fade-in 状态
         coverFadingIn_ = false;
         coverFadeAlpha_ = 1.0f;
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush;
-        renderTarget_->CreateSolidColorBrush(
-            D2D1::ColorF(0.45f, 0.45f, 0.5f, 0.85f), bgBrush.GetAddressOf());
-        if (bgBrush) {
-            renderTarget_->FillRoundedRectangle(rr, bgBrush.Get());
+        // 兜底画刷按需创建并常驻（此前每帧 Create 两个画刷，纯音乐 / 封面下载期间持续堆分配）
+        if (!coverFallbackBgBrush_) {
+            renderTarget_->CreateSolidColorBrush(
+                D2D1::ColorF(0.45f, 0.45f, 0.5f, 0.85f), coverFallbackBgBrush_.GetAddressOf());
+        }
+        if (coverFallbackBgBrush_) {
+            renderTarget_->FillRoundedRectangle(rr, coverFallbackBgBrush_.Get());
         }
 
         // 绘制歌名首字符（fallbackChar），使用卡片字体 + next 颜色，高透明度弱化
         if (cardFallbackFormat_ && fallbackChar != L'\0') {
-            Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fgBrush;
-            renderTarget_->CreateSolidColorBrush(
-                D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.60f), fgBrush.GetAddressOf());
-            if (fgBrush) {
+            if (!coverFallbackFgBrush_) {
+                renderTarget_->CreateSolidColorBrush(
+                    D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.60f), coverFallbackFgBrush_.GetAddressOf());
+            }
+            if (coverFallbackFgBrush_) {
                 D2D1_RECT_F textRect = D2D1::RectF(x, y, x + size, y + size);
                 renderTarget_->DrawTextW(&fallbackChar, 1, cardFallbackFormat_.Get(),
-                                          textRect, fgBrush.Get());
+                                          textRect, coverFallbackFgBrush_.Get());
             }
         }
     }

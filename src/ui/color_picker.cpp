@@ -89,6 +89,14 @@ void ColorPickerPopup::Activate(HWND hwnd, const D2D1_COLOR_F& initialColor, int
 
 void ColorPickerPopup::Deactivate(HWND hwnd) {
     active_ = false;
+    // 释放位图缓存：关闭后不再需要（占位约 130KB，且绑定已可能失效的渲染目标）
+    gridBitmap_.Reset();
+    gridRt_ = nullptr;
+    gridLum_ = -1.0f;
+    barBitmap_.Reset();
+    barRt_ = nullptr;
+    barHue_ = -1.0f;
+    barSat_ = -1.0f;
     ReleaseCapture();
     InvalidateRect(hwnd, nullptr, FALSE);
 }
@@ -204,27 +212,38 @@ void ColorPickerPopup::Draw(ID2D1RenderTarget* rt,
     const int gw = gridRect_.right - gridRect_.left;
     const int gh = gridRect_.bottom - gridRect_.top;
 
-    ComPtr<ID2D1Bitmap> gridBitmap;
-    D2D1_SIZE_U bmpSizeU = D2D1::SizeU(static_cast<UINT>(gw), static_cast<UINT>(gh));
     D2D1_BITMAP_PROPERTIES bmpProps = D2D1::BitmapProperties(
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-    HRESULT hr = rt->CreateBitmap(bmpSizeU, bmpProps, &gridBitmap);
-    if (SUCCEEDED(hr)) {
-        std::vector<uint32_t> pixels(gw * gh);
-        for (int py = 0; py < gh; ++py) {
-            float curSat = 1.0f - static_cast<float>(py) / static_cast<float>(gh - 1);
-            for (int px = 0; px < gw; ++px) {
-                float curHue = 360.0f * static_cast<float>(px) / static_cast<float>(gw - 1);
-                D2D1_COLOR_F c = HSLToRGB(curHue, curSat, lum_);
-                uint8_t r = static_cast<uint8_t>(std::clamp(c.r * 255.0f, 0.0f, 255.0f));
-                uint8_t g = static_cast<uint8_t>(std::clamp(c.g * 255.0f, 0.0f, 255.0f));
-                uint8_t b = static_cast<uint8_t>(std::clamp(c.b * 255.0f, 0.0f, 255.0f));
-                pixels[py * gw + px] = (0xFF << 24) | (r << 16) | (g << 8) | b;
+    // 位图内容只依赖当前亮度：亮度不变且渲染目标未重建时直接复用缓存，
+    // 避免拖动亮度条时每帧重建 180×180 像素缓冲
+    if (!gridBitmap_ || gridRt_ != rt || gridLum_ != lum_) {
+        gridBitmap_.Reset();
+        D2D1_SIZE_U bmpSizeU = D2D1::SizeU(static_cast<UINT>(gw), static_cast<UINT>(gh));
+        HRESULT hr = rt->CreateBitmap(bmpSizeU, bmpProps, gridBitmap_.GetAddressOf());
+        if (SUCCEEDED(hr)) {
+            std::vector<uint32_t> pixels(static_cast<size_t>(gw) * gh);
+            for (int py = 0; py < gh; ++py) {
+                float curSat = 1.0f - static_cast<float>(py) / static_cast<float>(gh - 1);
+                for (int px = 0; px < gw; ++px) {
+                    float curHue = 360.0f * static_cast<float>(px) / static_cast<float>(gw - 1);
+                    D2D1_COLOR_F c = HSLToRGB(curHue, curSat, lum_);
+                    uint8_t r = static_cast<uint8_t>(std::clamp(c.r * 255.0f, 0.0f, 255.0f));
+                    uint8_t g = static_cast<uint8_t>(std::clamp(c.g * 255.0f, 0.0f, 255.0f));
+                    uint8_t b = static_cast<uint8_t>(std::clamp(c.b * 255.0f, 0.0f, 255.0f));
+                    pixels[static_cast<size_t>(py) * gw + px] = (0xFF << 24) | (r << 16) | (g << 8) | b;
+                }
             }
+            gridBitmap_->CopyFromMemory(nullptr, pixels.data(), gw * 4);
+            gridRt_ = rt;
+            gridLum_ = lum_;
+        } else {
+            gridRt_ = nullptr;
+            gridLum_ = -1.0f;
         }
-        gridBitmap->CopyFromMemory(nullptr, pixels.data(), gw * 4);
+    }
+    if (gridBitmap_) {
         float gridTop = static_cast<float>(gridRect_.top - scrollOffset);
-        rt->DrawBitmap(gridBitmap.Get(),
+        rt->DrawBitmap(gridBitmap_.Get(),
                        D2D1::RectF(static_cast<float>(gridRect_.left), gridTop,
                                    static_cast<float>(gridRect_.right),
                                    gridTop + static_cast<float>(gh)),
@@ -251,24 +270,36 @@ void ColorPickerPopup::Draw(ID2D1RenderTarget* rt,
     // ── 绘制亮度条 ──
     const int bw = barRect_.right - barRect_.left;
     const int bh = barRect_.bottom - barRect_.top;
-    ComPtr<ID2D1Bitmap> barBitmap;
-    D2D1_SIZE_U barSizeU = D2D1::SizeU(static_cast<UINT>(bw), static_cast<UINT>(bh));
-    HRESULT barHr = rt->CreateBitmap(barSizeU, bmpProps, &barBitmap);
-    if (SUCCEEDED(barHr)) {
-        std::vector<uint32_t> barPixels(bw * bh);
-        for (int py = 0; py < bh; ++py) {
-            float curLum = 1.0f - static_cast<float>(py) / static_cast<float>(bh - 1);
-            D2D1_COLOR_F c = HSLToRGB(hue_, sat_, curLum);
-            uint8_t r = static_cast<uint8_t>(std::clamp(c.r * 255.0f, 0.0f, 255.0f));
-            uint8_t g = static_cast<uint8_t>(std::clamp(c.g * 255.0f, 0.0f, 255.0f));
-            uint8_t b = static_cast<uint8_t>(std::clamp(c.b * 255.0f, 0.0f, 255.0f));
-            for (int px = 0; px < bw; ++px) {
-                barPixels[py * bw + px] = (0xFF << 24) | (r << 16) | (g << 8) | b;
+    // 位图内容只依赖当前色相+饱和度：不变时复用缓存
+    if (!barBitmap_ || barRt_ != rt || barHue_ != hue_ || barSat_ != sat_) {
+        barBitmap_.Reset();
+        D2D1_SIZE_U barSizeU = D2D1::SizeU(static_cast<UINT>(bw), static_cast<UINT>(bh));
+        HRESULT barHr = rt->CreateBitmap(barSizeU, bmpProps, barBitmap_.GetAddressOf());
+        if (SUCCEEDED(barHr)) {
+            std::vector<uint32_t> barPixels(static_cast<size_t>(bw) * bh);
+            for (int py = 0; py < bh; ++py) {
+                float curLum = 1.0f - static_cast<float>(py) / static_cast<float>(bh - 1);
+                D2D1_COLOR_F c = HSLToRGB(hue_, sat_, curLum);
+                uint8_t r = static_cast<uint8_t>(std::clamp(c.r * 255.0f, 0.0f, 255.0f));
+                uint8_t g = static_cast<uint8_t>(std::clamp(c.g * 255.0f, 0.0f, 255.0f));
+                uint8_t b = static_cast<uint8_t>(std::clamp(c.b * 255.0f, 0.0f, 255.0f));
+                for (int px = 0; px < bw; ++px) {
+                    barPixels[static_cast<size_t>(py) * bw + px] = (0xFF << 24) | (r << 16) | (g << 8) | b;
+                }
             }
+            barBitmap_->CopyFromMemory(nullptr, barPixels.data(), bw * 4);
+            barRt_ = rt;
+            barHue_ = hue_;
+            barSat_ = sat_;
+        } else {
+            barRt_ = nullptr;
+            barHue_ = -1.0f;
+            barSat_ = -1.0f;
         }
-        barBitmap->CopyFromMemory(nullptr, barPixels.data(), bw * 4);
+    }
+    if (barBitmap_) {
         float barTop = static_cast<float>(barRect_.top - scrollOffset);
-        rt->DrawBitmap(barBitmap.Get(),
+        rt->DrawBitmap(barBitmap_.Get(),
                        D2D1::RectF(static_cast<float>(barRect_.left), barTop,
                                    static_cast<float>(barRect_.right),
                                    barTop + static_cast<float>(bh)),

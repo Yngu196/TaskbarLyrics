@@ -342,19 +342,22 @@ void TaskbarRenderer::DrawHighlightedTextPerCharacter(const std::wstring& text,
                                && marqueeState_ != MarqueeState::Idle);
 
     // P3-①: 传入 opacity<1 时为歌词行切换 fade 过渡，用 PushLayer 整体做透明度
-    Microsoft::WRL::ComPtr<ID2D1Layer> fadeLayer;
     bool layerPushed = false;
     if (opacity < 1.0f) {
-        // 创建匿名 layer（不指定 geometry → 覆盖整个 render target 区域）
-        HRESULT hrLayer = renderTarget_->CreateLayer(nullptr, fadeLayer.GetAddressOf());
-        if (SUCCEEDED(hrLayer) && fadeLayer) {
+        // Layer 常驻缓存（fadeLayer_，随渲染目标在 CreateRenderTarget 中释放）：
+        // 原先每次 fade 的每一帧都 CreateLayer，软件渲染目标上 layer 内部需要
+        // 分配整幅位图，反复创建/销毁造成持续的内存分配抖动。
+        if (!fadeLayer_) {
+            renderTarget_->CreateLayer(nullptr, fadeLayer_.GetAddressOf());
+        }
+        if (fadeLayer_) {
             D2D1_LAYER_PARAMETERS layerParams = D2D1::LayerParameters(
                 D2D1::InfiniteRect(), nullptr,
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 D2D1::IdentityMatrix(),
                 opacity, nullptr,
                 D2D1_LAYER_OPTIONS_NONE);
-            renderTarget_->PushLayer(layerParams, fadeLayer.Get());
+            renderTarget_->PushLayer(layerParams, fadeLayer_.Get());
             layerPushed = true;
         }
     }
@@ -576,49 +579,48 @@ void TaskbarRenderer::DrawHoverControls(bool isPlaying) {
         const FLOAT btnX = (w - btnSize) / 2.0f;
         const FLOAT startY = (h - totalBtnHeight) / 2.0f;
 
-        // 半透明背景（竖条）
-        D2D1_RECT_F bgRect = D2D1::RectF(
-            btnX - constants::BUTTON_BG_PADDING_X * dpiScale, startY - constants::BUTTON_BG_PADDING_Y * dpiScale,
-            btnX + btnSize + constants::BUTTON_BG_PADDING_X * dpiScale, startY + totalBtnHeight + constants::BUTTON_BG_PADDING_Y * dpiScale);
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush;
-        renderTarget_->CreateSolidColorBrush(
-            D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.15f),
-            bgBrush.GetAddressOf());
-        if (bgBrush) {
-            renderTarget_->FillRoundedRectangle(
-                D2D1::RoundedRect(bgRect, constants::BUTTON_BG_BORDER_RADIUS, constants::BUTTON_BG_BORDER_RADIUS), bgBrush.Get());
-        }
+        // 仅绘制图标，不绘制按钮背景
 
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> iconBrush;
-        renderTarget_->CreateSolidColorBrush(
-            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.9f),
-            iconBrush.GetAddressOf());
-        if (!iconBrush || !dwriteFactory_) return;
+        // 图标画刷常驻缓存（hoverIconBrush_，随渲染目标在 RecreateBrushes 中重建）
+        if (!hoverIconBrush_) {
+            renderTarget_->CreateSolidColorBrush(
+                D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.9f),
+                hoverIconBrush_.GetAddressOf());
+        }
+        if (!hoverIconBrush_ || !dwriteFactory_) return;
+        ID2D1SolidColorBrush* iconBrush = hoverIconBrush_.Get();
 
         // btnFormat_ 的字号按窗口高度生成；对于纵向窗口会远大于实际按钮。
         // 单独创建按按钮尺寸缩放的格式，保证三个图标清晰且互不重叠。
-        Microsoft::WRL::ComPtr<IDWriteTextFormat> verticalBtnFormat;
-        dwriteFactory_->CreateTextFormat(
-            L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-            std::max(8.0f, btnSize * 0.66f), L"en-US", verticalBtnFormat.GetAddressOf());
-        if (!verticalBtnFormat) return;
-        verticalBtnFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        verticalBtnFormat->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        // 按钮尺寸不变时复用缓存格式（verticalBtnFormat_）。
+        if (!verticalBtnFormat_ ||
+            std::abs(verticalBtnFormatSize_ - std::max(8.0f, btnSize * 0.66f)) > 0.5f) {
+            verticalBtnFormat_.Reset();
+            dwriteFactory_->CreateTextFormat(
+                L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                std::max(8.0f, btnSize * 0.66f), L"en-US", verticalBtnFormat_.GetAddressOf());
+            if (verticalBtnFormat_) {
+                verticalBtnFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                verticalBtnFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+            verticalBtnFormatSize_ = std::max(8.0f, btnSize * 0.66f);
+        }
+        if (!verticalBtnFormat_) return;
 
         // 上一首 ⏮ (顶部)
         D2D1_RECT_F prevRect = D2D1::RectF(btnX, startY, btnX + btnSize, startY + btnSize);
-        renderTarget_->DrawTextW(L"\u23EE", 1, verticalBtnFormat.Get(), prevRect, iconBrush.Get());
+        renderTarget_->DrawTextW(L"\u23EE", 1, verticalBtnFormat_.Get(), prevRect, iconBrush);
 
         // 暂停/播放 ⏸/▶ (中间)
         FLOAT ppY = startY + btnSize + spacing;
         D2D1_RECT_F ppRect = D2D1::RectF(btnX, ppY, btnX + btnSize, ppY + btnSize);
-        renderTarget_->DrawTextW(isPlaying ? L"\u23F8" : L"\u25B6", 1, verticalBtnFormat.Get(), ppRect, iconBrush.Get());
+        renderTarget_->DrawTextW(isPlaying ? L"\u23F8" : L"\u25B6", 1, verticalBtnFormat_.Get(), ppRect, iconBrush);
 
         // 下一首 ⏭ (底部)
         FLOAT nextY = startY + (btnSize + spacing) * 2.0f;
         D2D1_RECT_F nextRect = D2D1::RectF(btnX, nextY, btnX + btnSize, nextY + btnSize);
-        renderTarget_->DrawTextW(L"\u23ED", 1, verticalBtnFormat.Get(), nextRect, iconBrush.Get());
+        renderTarget_->DrawTextW(L"\u23ED", 1, verticalBtnFormat_.Get(), nextRect, iconBrush);
     } else {
         // ── 水平任务栏：按钮水平排列（原有逻辑）──
         const FLOAT btnSize = h * 0.7f;
@@ -628,39 +630,30 @@ void TaskbarRenderer::DrawHoverControls(bool isPlaying) {
         const FLOAT startX = (w - totalBtnWidth) / 2.0f;
         const FLOAT btnY = (h - btnSize) / 2.0f;
 
-        // 半透明背景
-        D2D1_RECT_F bgRect = D2D1::RectF(
-            startX - constants::BUTTON_BG_PADDING_X * dpiScale, btnY - constants::BUTTON_BG_PADDING_Y * dpiScale,
-            startX + totalBtnWidth + constants::BUTTON_BG_PADDING_X * dpiScale, btnY + btnSize + constants::BUTTON_BG_PADDING_Y * dpiScale);
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> bgBrush;
-        renderTarget_->CreateSolidColorBrush(
-            D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.15f),
-            bgBrush.GetAddressOf());
-        if (bgBrush) {
-            renderTarget_->FillRoundedRectangle(
-                D2D1::RoundedRect(bgRect, constants::BUTTON_BG_BORDER_RADIUS, constants::BUTTON_BG_BORDER_RADIUS), bgBrush.Get());
-        }
+        // 仅绘制图标，不绘制按钮背景
 
-        // 按钮符号颜色
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> iconBrush;
-        renderTarget_->CreateSolidColorBrush(
-            D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.9f),
-            iconBrush.GetAddressOf());
-        if (!iconBrush || !btnFormat_) return;
+        // 按钮符号颜色（画刷常驻缓存，见上方垂直分支）
+        if (!hoverIconBrush_) {
+            renderTarget_->CreateSolidColorBrush(
+                D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.9f),
+                hoverIconBrush_.GetAddressOf());
+        }
+        if (!hoverIconBrush_ || !btnFormat_) return;
+        ID2D1SolidColorBrush* iconBrush = hoverIconBrush_.Get();
 
         // 上一首 ⏮ (U+23EE)
         D2D1_RECT_F prevRect = D2D1::RectF(startX, btnY, startX + btnSize, btnY + btnSize);
-        renderTarget_->DrawTextW(L"\u23EE", 1, btnFormat_.Get(), prevRect, iconBrush.Get());
+        renderTarget_->DrawTextW(L"\u23EE", 1, btnFormat_.Get(), prevRect, iconBrush);
 
         // 暂停/播放 ⏸ (U+23F8) / ▶ (U+25B6)
         FLOAT ppX = startX + btnSize + spacing;
         D2D1_RECT_F ppRect = D2D1::RectF(ppX, btnY, ppX + btnSize, btnY + btnSize);
-        renderTarget_->DrawTextW(isPlaying ? L"\u23F8" : L"\u25B6", 1, btnFormat_.Get(), ppRect, iconBrush.Get());
+        renderTarget_->DrawTextW(isPlaying ? L"\u23F8" : L"\u25B6", 1, btnFormat_.Get(), ppRect, iconBrush);
 
         // 下一首 ⏭ (U+23ED)
         FLOAT nextX = startX + (btnSize + spacing) * 2.0f;
         D2D1_RECT_F nextRect = D2D1::RectF(nextX, btnY, nextX + btnSize, btnY + btnSize);
-        renderTarget_->DrawTextW(L"\u23ED", 1, btnFormat_.Get(), nextRect, iconBrush.Get());
+        renderTarget_->DrawTextW(L"\u23ED", 1, btnFormat_.Get(), nextRect, iconBrush);
     }
 }
 

@@ -90,6 +90,9 @@ LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             app->tray->SetTooltip(connected
                 ? L"MoeKoe Taskbar Lyrics (已连接)"
                 : L"MoeKoe Taskbar Lyrics (等待连接...)");
+            // 外部状态文本覆盖了歌词提示；清空去重标记，
+            // 使下一帧歌词提示能重新写回（与去重前的行为一致）
+            app->lastTooltipLine_.clear();
             if (connected && lParam != 0) {
                 app->tray->ShowBalloon(
                     L"MoeKoe Taskbar Lyrics",

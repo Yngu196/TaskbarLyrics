@@ -18,6 +18,8 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "concurrentqueue/concurrentqueue.h"
 
@@ -39,6 +41,19 @@ struct CoverDownloadCtx {
     // 取消当前下载并回收 worker。WinHTTP 未响应取消时使用有界等待，
     // 下载线程持有 shared_ptr 上下文，超时脱离也不会访问已销毁的 renderer。
     void CancelAndJoin();
+};
+
+// 已解码封面的像素缓存（渲染目标无关，可跨渲染目标重建复用）。
+// 保存的是缩放后的小图（封面尺寸 + 32×32 柔焦背景），通常仅数十 KB，
+// 代价远低于每次窗口尺寸变化都重新下载并解码原图。
+struct CoverPixelCache {
+    std::vector<BYTE> pixels;       // 封面（PBGRA 预乘），width × height
+    UINT width = 0;
+    UINT height = 0;
+    std::vector<BYTE> blurPixels;   // 柔焦背景小图（PBGRA 预乘），blurWidth × blurHeight
+    UINT blurWidth = 0;
+    UINT blurHeight = 0;
+    D2D1_COLOR_F theme{0.45f, 0.45f, 0.50f, 1.0f};  // 从封面提取的卡片主题色
 };
 
 class TaskbarRenderer {
@@ -75,8 +90,18 @@ public:
 
 private:
     void CreateRenderTarget();
-    /// 重建所有绑定当前 renderTarget_ 的实心画刷（Initialize / Resize / 设备丢失恢复共用）
+    /// 重建所有绑定当前 renderTarget_ 的实心画刷（Initialize / Resize / 设备丢失恢复 / 颜色设置变更共用）
     void RecreateBrushes();
+    /// 重建所有 DirectWrite 文本格式（Initialize / 字体类设置变更共用）
+    void RecreateTextFormats();
+    /// 使所有依赖文本格式 / 尺寸的布局与测量缓存失效（字体变更、重建渲染目标后调用）
+    void InvalidateLayoutCaches();
+    /// 重建渲染目标并尽量保留封面：先取走封面像素缓存，新渲染目标就绪后直接用像素重建位图，
+    /// 避免窗口尺寸变化时重新下载 + 解码封面（大图解码会产生数 MB 的瞬时内存峰值）。
+    void RecreateRenderTargetKeepCover();
+    /// 用缓存的封面像素在当前 renderTarget_ 上重建封面位图 / 柔焦背景 / 主题色。
+    /// 成功后接管 cache 并记录 url；失败时不改动任何封面状态并返回 false。
+    bool RestoreCoverFromCache(const std::string& url, CoverPixelCache&& cache);
     void DrawHighlightedTextPerCharacter(const std::wstring& text,
                                           double progress,
                                           bool enableKaraoke,
@@ -123,12 +148,24 @@ private:
     void ReleasePresentResources();
     bool EnsurePresentResources();
 
-    // 媒体卡片绘制辅助
-    /// 绘制单行文本（自动省略号截断），alignment 控制左/右对齐
+    // 媒体卡片文本省略号截断结果缓存（按 源文本 + 宽度 + 格式 命中，避免每帧二分创建十余个 TextLayout）
+    struct EllipsisCache {
+        std::wstring src;
+        std::wstring result;
+        float maxWidth{0.0f};
+        float maxHeight{0.0f};
+        IDWriteTextFormat* format{nullptr};
+        bool valid{false};
+    };
+
+    /// 绘制单行文本（自动省略号截断），alignment 控制左/右对齐。
+    /// ellipsisCache 非空时缓存截断结果（媒体卡片可见期间每帧调用，
+    /// 长标题的二分截断每帧会创建十余个 TextLayout）
     void DrawMediaCardText(const std::wstring& text, IDWriteTextFormat* format,
                            const D2D1_RECT_F& rect, ID2D1Brush* brush,
                            DWRITE_TEXT_ALIGNMENT alignment,
-                           bool ellipsis = true);
+                           bool ellipsis = true,
+                           EllipsisCache* ellipsisCache = nullptr);
     /// 绘制图标字形（Segoe UI Symbol）
     void DrawMediaCardIcon(const wchar_t* icon, const D2D1_RECT_F& rect,
                            IDWriteTextFormat* format, ID2D1Brush* brush);
@@ -348,6 +385,20 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardCurrentBrush_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardBackgroundBrush_;  // 卡片背景画刷（随封面主色调变化）
 
+    // ═════ 逐帧路径复用的 D2D / DWrite 资源（此前每帧 Create + Release，造成持续堆分配抖动） ═════
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hoverIconBrush_;      // 悬停控制按钮图标
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dragBorderBrush_;     // 拖动定位时的边框
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coverFallbackBgBrush_;   // 无封面时的占位底色
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coverFallbackFgBrush_;   // 无封面时的占位字符
+    // 悬停控制的垂直任务栏按钮格式：字号随按钮尺寸变化，尺寸不变时复用
+    Microsoft::WRL::ComPtr<IDWriteTextFormat>    verticalBtnFormat_;
+    float                                         verticalBtnFormatSize_{-1.0f};
+    // 歌词行切换淡入淡出用的图层（与 renderTarget_ 同域，随其重建而释放）
+    Microsoft::WRL::ComPtr<ID2D1Layer>           fadeLayer_;
+
+    // 已解码封面像素缓存：窗口尺寸变化 / 渲染目标重建时据此直接重建位图，不再重新下载
+    CoverPixelCache coverCache_;
+
     // 媒体卡片画刷（深色玻璃卡片）
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaPanelBrush_;     // 卡片底色
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaBorderBrush_;    // 卡片描边
@@ -433,6 +484,34 @@ private:
 
     /// P3-①: 更新歌词行切换 fade 动画。返回是否处于动画中（需持续重绘）。
     bool UpdateLyricFade(const std::wstring& newText);
+    // fade 检测用的"上一次歌词文本"（原为函数内 static，多个渲染器实例间共享且重建后不复位）
+    std::wstring lyricFadeLastText_;
+
+    // ═════ 逐帧路径的复用缓冲（避免每帧临时对象带来的堆分配） ═════
+    // UTF-8→UTF-16 转换缓冲（Render / 卡片绘制中使用，各路径的并发字符串互不重叠）
+    std::wstring wideBuf1_, wideBuf2_, wideBuf3_, wideBuf4_;
+    // 悬停 / 卡片翻译替换时使用的状态副本（copy-assign 复用已分配容量）
+    RenderState hoverScratch_;
+    RenderState cardScratch_;
+
+    // 卡片模式动态宽度：MeasureCardLyricsWidth 的结果缓存（仅在文本或布局参数变化时重新测量）
+    struct MeasureCache {
+        std::string curLine;
+        std::string nextLine;
+        IDWriteTextFormat* curFormat{nullptr};
+        IDWriteTextFormat* nextFormat{nullptr};
+        float dpi{0.0f};
+        float coverSize{0.0f};
+        float gap{0.0f};
+        float padding{0.0f};
+        bool  enableCover{false};
+        float result{0.0f};
+        bool  valid{false};
+    };
+    mutable MeasureCache measureCache_;
+
+    EllipsisCache mediaTitleEllipsis_;
+    EllipsisCache mediaArtistEllipsis_;
 
     /// P3-②: 弹簧物理步进，将显示进度向目标收敛。返回是否处于运动中（需持续重绘）。
     bool UpdateProgressSpring(double target, double now);

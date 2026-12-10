@@ -29,6 +29,10 @@ public:
     // 主循环每帧调用,返回当前应渲染的内容
     RenderState GetCurrentRenderState() const;
 
+    // 同上，但写入调用方持有的 out（复用其字符串容量，避免每帧堆分配）。
+    // 调用方负责覆盖 isHovering/isDragging/showSongInfo/spectrumBands 等渲染附加字段。
+    void FillCurrentRenderState(RenderState& out) const;
+
     // 用户拖动媒体卡片进度条后调用：把本地播放时间立即置为目标值，
     // 使界面不必等待播放器回传 playerState 就能显示新进度
     void SeekTo(double seconds);

@@ -416,7 +416,14 @@ public:
     HRESULT Result() const { return result_; }
 
 private:
-    ~ActivateHandler() = default;  // 仅能通过 Release 释放
+    // doneEvent 的所有权归 handler：调用方放弃等待（超时 / 采集正在停止）时，异步操作仍持有
+    // handler 的引用，回调可能晚于调用方返回才触发。由 handler 持有事件句柄直到最后一个引用释放，
+    // 保证回调中的 SetEvent 不会命中已关闭（甚至被系统复用）的句柄；同时释放未被取走的
+    // IAudioClient，避免每次激活超时都泄漏一个音频客户端。
+    ~ActivateHandler() {
+        if (client_) client_->Release();
+        if (doneEvent_) ::CloseHandle(doneEvent_);
+    }
 
     HANDLE      doneEvent_;
     IAudioClient* client_ = nullptr;
@@ -519,8 +526,8 @@ HRESULT StartProcessLoopback(DWORD pid, CaptureSession* out, const SpectrumCaptu
     }
 
     if (asyncOp) asyncOp->Release();
+    // 事件句柄由 handler 负责关闭（见 ~ActivateHandler），此处不再直接 CloseHandle
     handler->Release();
-    ::CloseHandle(doneEvent);
     return hr;
 }
 
@@ -1043,32 +1050,42 @@ void SpectrumCapture::SetParams(float dbCeil, float dbFloor, int numBands) {
 }
 
 std::vector<float> SpectrumCapture::GetSpectrum(int numBands) {
-    if (!running_.load()) return {};
+    std::vector<float> result;
+    CopySpectrum(numBands, result);
+    return result;
+}
+
+void SpectrumCapture::CopySpectrum(int numBands, std::vector<float>& out) {
+    if (!running_.load()) {
+        out.clear();
+        return;
+    }
     numBands = std::clamp(numBands, constants::SPECTRUM_MIN_BANDS, constants::SPECTRUM_MAX_BANDS);
 
     std::lock_guard<std::mutex> lock(impl_->spectrumMutex);
     // 采集线程刚启动或正在重建会话时尚未完成第一帧 FFT：返回一组零值，
     // 让渲染层显示最低高度的频谱胶囊，而不是把整个纯音乐区域清空。
     if (impl_->spectrumOutput.empty()) {
-        return std::vector<float>(static_cast<size_t>(numBands), 0.0f);
+        out.assign(static_cast<size_t>(numBands), 0.0f);
+        return;
     }
 
     // 如果请求的频段数与内部不同，重新映射
     if (numBands == static_cast<int>(impl_->spectrumOutput.size())) {
-        return impl_->spectrumOutput;
+        out = impl_->spectrumOutput;
+        return;
     }
 
     // 简单下采样/上采样
-    std::vector<float> result(static_cast<size_t>(numBands), 0.0f);
+    out.assign(static_cast<size_t>(numBands), 0.0f);
     const auto& src = impl_->spectrumOutput;
     for (int i = 0; i < numBands; ++i) {
         float t = static_cast<float>(i) / static_cast<float>(numBands);
         size_t srcIdx = static_cast<size_t>(t * static_cast<float>(src.size() - 1));
         if (srcIdx < src.size()) {
-            result[static_cast<size_t>(i)] = src[srcIdx];
+            out[static_cast<size_t>(i)] = src[srcIdx];
         }
     }
-    return result;
 }
 
 } // namespace moekoe
