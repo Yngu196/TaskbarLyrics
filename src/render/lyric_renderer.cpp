@@ -570,6 +570,19 @@ void TaskbarRenderer::DrawHoverControls(bool isPlaying) {
     const FLOAT w = static_cast<FLOAT>(width_);
     const FLOAT h = static_cast<FLOAT>(height_);
 
+    // 任务栏窗口的控制按钮只画灰色图标，不绘制底板或描边。
+    // 图标画刷常驻缓存（RecreateBrushes 中重建），此处保留懒创建兜底。
+    if (!hoverIconBrush_) {
+        renderTarget_->CreateSolidColorBrush(
+            D2D1::ColorF(0.65f, 0.65f, 0.65f, 0.95f),
+            hoverIconBrush_.GetAddressOf());
+    }
+    if (!hoverIconBrush_) return;
+
+    auto drawButton = [&](const D2D1_RECT_F& rect, wchar_t glyph, IDWriteTextFormat* format) {
+        if (format) renderTarget_->DrawTextW(&glyph, 1, format, rect, hoverIconBrush_.Get());
+    };
+
     if (isVerticalTaskbar_) {
         // ── 垂直任务栏：按钮垂直堆叠（窄窗口放不下水平排列）──
         const FLOAT btnSize = std::min(w * 0.7f, 28.0f);
@@ -579,50 +592,40 @@ void TaskbarRenderer::DrawHoverControls(bool isPlaying) {
         const FLOAT btnX = (w - btnSize) / 2.0f;
         const FLOAT startY = (h - totalBtnHeight) / 2.0f;
 
-        // 仅绘制图标，不绘制按钮背景
-
-        // 图标画刷常驻缓存（hoverIconBrush_，随渲染目标在 RecreateBrushes 中重建）
-        if (!hoverIconBrush_) {
-            renderTarget_->CreateSolidColorBrush(
-                D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.9f),
-                hoverIconBrush_.GetAddressOf());
-        }
-        if (!hoverIconBrush_ || !dwriteFactory_) return;
-        ID2D1SolidColorBrush* iconBrush = hoverIconBrush_.Get();
-
         // btnFormat_ 的字号按窗口高度生成；对于纵向窗口会远大于实际按钮。
         // 单独创建按按钮尺寸缩放的格式，保证三个图标清晰且互不重叠。
         // 按钮尺寸不变时复用缓存格式（verticalBtnFormat_）。
-        if (!verticalBtnFormat_ ||
-            std::abs(verticalBtnFormatSize_ - std::max(8.0f, btnSize * 0.66f)) > 0.5f) {
+        if (!dwriteFactory_) return;
+        const FLOAT iconSize = std::max(10.0f, btnSize * 0.60f);
+        if (!verticalBtnFormat_ || std::abs(verticalBtnFormatSize_ - iconSize) > 0.5f) {
             verticalBtnFormat_.Reset();
             dwriteFactory_->CreateTextFormat(
-                L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                L"Segoe MDL2 Assets", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                std::max(8.0f, btnSize * 0.66f), L"en-US", verticalBtnFormat_.GetAddressOf());
+                iconSize, L"en-US", verticalBtnFormat_.GetAddressOf());
             if (verticalBtnFormat_) {
                 verticalBtnFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 verticalBtnFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             }
-            verticalBtnFormatSize_ = std::max(8.0f, btnSize * 0.66f);
+            verticalBtnFormatSize_ = iconSize;
         }
         if (!verticalBtnFormat_) return;
 
-        // 上一首 ⏮ (顶部)
-        D2D1_RECT_F prevRect = D2D1::RectF(btnX, startY, btnX + btnSize, startY + btnSize);
-        renderTarget_->DrawTextW(L"\u23EE", 1, verticalBtnFormat_.Get(), prevRect, iconBrush);
+        // 上一首 E892 (顶部)
+        drawButton(D2D1::RectF(btnX, startY, btnX + btnSize, startY + btnSize),
+                   L'\uE892', verticalBtnFormat_.Get());
 
-        // 暂停/播放 ⏸/▶ (中间)
-        FLOAT ppY = startY + btnSize + spacing;
-        D2D1_RECT_F ppRect = D2D1::RectF(btnX, ppY, btnX + btnSize, ppY + btnSize);
-        renderTarget_->DrawTextW(isPlaying ? L"\u23F8" : L"\u25B6", 1, verticalBtnFormat_.Get(), ppRect, iconBrush);
+        // 暂停/播放 E769/E768 (中间)
+        const FLOAT ppY = startY + btnSize + spacing;
+        drawButton(D2D1::RectF(btnX, ppY, btnX + btnSize, ppY + btnSize),
+                   isPlaying ? L'\uE769' : L'\uE768', verticalBtnFormat_.Get());
 
-        // 下一首 ⏭ (底部)
-        FLOAT nextY = startY + (btnSize + spacing) * 2.0f;
-        D2D1_RECT_F nextRect = D2D1::RectF(btnX, nextY, btnX + btnSize, nextY + btnSize);
-        renderTarget_->DrawTextW(L"\u23ED", 1, verticalBtnFormat_.Get(), nextRect, iconBrush);
+        // 下一首 E893 (底部)
+        const FLOAT nextY = startY + (btnSize + spacing) * 2.0f;
+        drawButton(D2D1::RectF(btnX, nextY, btnX + btnSize, nextY + btnSize),
+                   L'\uE893', verticalBtnFormat_.Get());
     } else {
-        // ── 水平任务栏：按钮水平排列（原有逻辑）──
+        // ── 水平任务栏：按钮水平排列 ──
         const FLOAT btnSize = h * 0.7f;
         const FLOAT dpiScale = static_cast<FLOAT>(dpi_) / 96.0f;
         const FLOAT spacing = constants::BUTTON_SPACING * dpiScale;
@@ -630,30 +633,18 @@ void TaskbarRenderer::DrawHoverControls(bool isPlaying) {
         const FLOAT startX = (w - totalBtnWidth) / 2.0f;
         const FLOAT btnY = (h - btnSize) / 2.0f;
 
-        // 仅绘制图标，不绘制按钮背景
+        if (!btnFormat_) return;
 
-        // 按钮符号颜色（画刷常驻缓存，见上方垂直分支）
-        if (!hoverIconBrush_) {
-            renderTarget_->CreateSolidColorBrush(
-                D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.9f),
-                hoverIconBrush_.GetAddressOf());
-        }
-        if (!hoverIconBrush_ || !btnFormat_) return;
-        ID2D1SolidColorBrush* iconBrush = hoverIconBrush_.Get();
+        drawButton(D2D1::RectF(startX, btnY, startX + btnSize, btnY + btnSize),
+                   L'\uE892', btnFormat_.Get());
 
-        // 上一首 ⏮ (U+23EE)
-        D2D1_RECT_F prevRect = D2D1::RectF(startX, btnY, startX + btnSize, btnY + btnSize);
-        renderTarget_->DrawTextW(L"\u23EE", 1, btnFormat_.Get(), prevRect, iconBrush);
+        const FLOAT ppX = startX + btnSize + spacing;
+        drawButton(D2D1::RectF(ppX, btnY, ppX + btnSize, btnY + btnSize),
+                   isPlaying ? L'\uE769' : L'\uE768', btnFormat_.Get());
 
-        // 暂停/播放 ⏸ (U+23F8) / ▶ (U+25B6)
-        FLOAT ppX = startX + btnSize + spacing;
-        D2D1_RECT_F ppRect = D2D1::RectF(ppX, btnY, ppX + btnSize, btnY + btnSize);
-        renderTarget_->DrawTextW(isPlaying ? L"\u23F8" : L"\u25B6", 1, btnFormat_.Get(), ppRect, iconBrush);
-
-        // 下一首 ⏭ (U+23ED)
-        FLOAT nextX = startX + (btnSize + spacing) * 2.0f;
-        D2D1_RECT_F nextRect = D2D1::RectF(nextX, btnY, nextX + btnSize, btnY + btnSize);
-        renderTarget_->DrawTextW(L"\u23ED", 1, btnFormat_.Get(), nextRect, iconBrush);
+        const FLOAT nextX = startX + (btnSize + spacing) * 2.0f;
+        drawButton(D2D1::RectF(nextX, btnY, nextX + btnSize, btnY + btnSize),
+                   L'\uE893', btnFormat_.Get());
     }
 }
 

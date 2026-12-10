@@ -158,36 +158,29 @@ void TaskbarRenderer::RenderMediaCard(const RenderState& state, int hoverButton,
                       mediaSubTextBrush_.Get(), DWRITE_TEXT_ALIGNMENT_LEADING,
                       /*ellipsis=*/true, &mediaArtistEllipsis_);
 
-    // ── 控制按钮：三个纯图标（参考图无实心圆底），悬停时淡圆形填充 ──
+    // ── 控制按钮：WinUI 风格圆角底板 + Segoe MDL2 图标，悬停时才显示底板 ──
     const float cy = L.controlsCy;
     auto iconRect = [&](float cx, float half) {
         return D2D1::RectF(cx - half, cy - half, cx + half, cy + half);
     };
+    auto drawButton = [&](int index, float cx, float radius, float iconHalf, wchar_t glyph) {
+        if (hoverButton == index && mediaHoverBrush_) {
+            const D2D1_RECT_F buttonRect = D2D1::RectF(
+                cx - radius, cy - radius, cx + radius, cy + radius);
+            const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(buttonRect, 6.0f * s, 6.0f * s);
+            renderTarget_->FillRoundedRectangle(rr, mediaHoverBrush_.Get());
+            if (mediaButtonBorderBrush_) {
+                renderTarget_->DrawRoundedRectangle(rr, mediaButtonBorderBrush_.Get(), 1.0f);
+            }
+        }
+        DrawMediaCardIcon(&glyph, iconRect(cx, iconHalf),
+                          mediaIconFormat_.Get(), mediaTextBrush_.Get());
+    };
 
-    if (hoverButton == 0 && mediaHoverBrush_) {
-        renderTarget_->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(L.prevCx, cy), L.sideRadius * 1.25f, L.sideRadius * 1.25f),
-            mediaHoverBrush_.Get());
-    }
-    DrawMediaCardIcon(L"\u23EE", iconRect(L.prevCx, L.sideRadius * 0.9f),
-                      mediaIconFormat_.Get(), mediaTextBrush_.Get());
-
-    if (hoverButton == 1 && mediaHoverBrush_) {
-        renderTarget_->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(L.playCx, cy), L.playRadius, L.playRadius),
-            mediaHoverBrush_.Get());
-    }
-    DrawMediaCardIcon(state.isPlaying ? L"\u23F8" : L"\u25B6",
-                      iconRect(L.playCx, L.playRadius * 0.75f),
-                      mediaIconFormat_.Get(), mediaTextBrush_.Get());
-
-    if (hoverButton == 2 && mediaHoverBrush_) {
-        renderTarget_->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(L.nextCx, cy), L.sideRadius * 1.25f, L.sideRadius * 1.25f),
-            mediaHoverBrush_.Get());
-    }
-    DrawMediaCardIcon(L"\u23ED", iconRect(L.nextCx, L.sideRadius * 0.9f),
-                      mediaIconFormat_.Get(), mediaTextBrush_.Get());
+    drawButton(0, L.prevCx, L.sideRadius * 1.25f, L.sideRadius * 0.9f, L'\uE892');
+    drawButton(1, L.playCx, L.playRadius, L.playRadius * 0.75f,
+               state.isPlaying ? L'\uE769' : L'\uE768');
+    drawButton(2, L.nextCx, L.sideRadius * 1.25f, L.sideRadius * 0.9f, L'\uE893');
 
     // ── 进度条 ──
     const double total = state.duration;

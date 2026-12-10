@@ -169,7 +169,7 @@ void TaskbarRenderer::RecreateTextFormats() {
         }
         // 控制按钮图标文字格式（字体大小基于窗口高度）
         dwriteFactory_->CreateTextFormat(
-            L"Segoe UI Symbol", nullptr,
+            L"Segoe MDL2 Assets", nullptr,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
@@ -245,7 +245,7 @@ void TaskbarRenderer::RecreateTextFormats() {
         createMediaFormat(mediaMetaFormat_,   DWRITE_FONT_WEIGHT_NORMAL, 11.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
         createMediaFormat(mediaTimeFormat_,   DWRITE_FONT_WEIGHT_NORMAL, 11.0f, DWRITE_TEXT_ALIGNMENT_LEADING);
         dwriteFactory_->CreateTextFormat(
-            L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            L"Segoe MDL2 Assets", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
             18.0f * dpiScale, L"en-US", mediaIconFormat_.GetAddressOf());
         if (mediaIconFormat_) {
@@ -427,6 +427,7 @@ void TaskbarRenderer::RecreateBrushes() {
     mediaKnobBrush_.Reset();
     mediaIconBrush_.Reset();
     mediaHoverBrush_.Reset();
+    mediaButtonBorderBrush_.Reset();
     const D2D1_COLOR_F hi = ParseColor(settings_.highlightColor, 1.0f);
     const D2D1_COLOR_F no = ParseColor(settings_.normalColor, static_cast<float>(settings_.normalOpacity));
     renderTarget_->CreateSolidColorBrush(hi, highlightBrush_.GetAddressOf());
@@ -477,14 +478,17 @@ void TaskbarRenderer::RecreateBrushes() {
     renderTarget_->CreateSolidColorBrush(ParseColor(settings_.highlightColor, 1.0f), mediaAccentBrush_.GetAddressOf());
     renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.15f, 0.15f, 0.17f, 1.0f), mediaKnobBrush_.GetAddressOf());
     renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.08f, 0.08f, 0.10f, 1.0f), mediaIconBrush_.GetAddressOf());
-    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.05f), mediaHoverBrush_.GetAddressOf());
+    // WinUI 风格按钮：圆角底板 + 低对比描边，悬停时才显示
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f), mediaHoverBrush_.GetAddressOf());
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.12f), mediaButtonBorderBrush_.GetAddressOf());
 
     // 逐帧路径复用的画刷（此前在各自绘制函数中每帧 Create + Release）
     hoverIconBrush_.Reset();
     dragBorderBrush_.Reset();
     coverFallbackBgBrush_.Reset();
     coverFallbackFgBrush_.Reset();
-    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.9f), hoverIconBrush_.GetAddressOf());
+    // 任务栏控制按钮图标用中性灰，不带底板/描边
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.65f, 0.65f, 0.65f, 0.95f), hoverIconBrush_.GetAddressOf());
     renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.3f, 0.6f, 1.0f, 0.6f), dragBorderBrush_.GetAddressOf());
 }
 
@@ -598,6 +602,7 @@ void TaskbarRenderer::Shutdown() {
     mediaKnobBrush_.Reset();
     mediaIconBrush_.Reset();
     mediaHoverBrush_.Reset();
+    mediaButtonBorderBrush_.Reset();
     d2dCoverBitmap_.Reset();
     blurredCoverBg_.Reset();
     blurredBgBrush_.Reset();
@@ -674,7 +679,7 @@ void TaskbarRenderer::Resize(UINT width, UINT height, UINT dpi) {
     btnFormat_.Reset();
     if (dwriteFactory_) {
         dwriteFactory_->CreateTextFormat(
-            L"Segoe UI Symbol", nullptr,
+            L"Segoe MDL2 Assets", nullptr,
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,

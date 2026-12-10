@@ -386,7 +386,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> cardBackgroundBrush_;  // 卡片背景画刷（随封面主色调变化）
 
     // ═════ 逐帧路径复用的 D2D / DWrite 资源（此前每帧 Create + Release，造成持续堆分配抖动） ═════
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hoverIconBrush_;      // 悬停控制按钮图标
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hoverIconBrush_;      // 悬停控制按钮图标（灰色）
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> dragBorderBrush_;     // 拖动定位时的边框
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coverFallbackBgBrush_;   // 无封面时的占位底色
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> coverFallbackFgBrush_;   // 无封面时的占位字符
@@ -409,6 +409,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaKnobBrush_;      // 进度条拖钮
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaIconBrush_;      // 播放按钮上的深色图标
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaHoverBrush_;     // 按钮悬停底色
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mediaButtonBorderBrush_; // 按钮悬停描边
 
     // 动态主题色提取（P1：封面渲染增强）
     /// 从封面像素中提取的主色调（RGBA）。颜色被"欠饱和"处理以避免背景过于鲜艳。
