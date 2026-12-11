@@ -59,7 +59,7 @@ float TextBlock::MeasureWidth(float availWidth) {
     return availWidth;  // 文本占满可用宽度
 }
 
-float TextBlock::MeasureHeight(float availWidth) {
+float TextBlock::MeasureHeight(float /*availWidth*/) {
     switch (style) {
     case Style::Title:          return 32;
     case Style::SectionHeader:  return 30;
@@ -114,11 +114,11 @@ void TextBlock::Draw(ID2D1RenderTarget* rt, const DrawContext& ctx) {
 // Button — 圆角按钮（增强版：更明显的悬停效果+阴影+按下缩放）
 // ═══════════════════════════════════════
 
-float Button::MeasureWidth(float availWidth) {
+float Button::MeasureWidth(float /*availWidth*/) {
     return 100;  // 固定宽度
 }
 
-float Button::MeasureHeight(float availWidth) {
+float Button::MeasureHeight(float /*availWidth*/) {
     return 34;  // 稍微增高
 }
 
@@ -225,7 +225,7 @@ float Toggle::MeasureWidth(float availWidth) {
     return availWidth;
 }
 
-float Toggle::MeasureHeight(float availWidth) {
+float Toggle::MeasureHeight(float /*availWidth*/) {
     return 40;  // 增高以容纳更大的开关
 }
 
@@ -338,7 +338,7 @@ float Slider::MeasureWidth(float availWidth) {
     return availWidth;
 }
 
-float Slider::MeasureHeight(float availWidth) {
+float Slider::MeasureHeight(float /*availWidth*/) {
     return 40;  // 增高以容纳更大的手柄
 }
 
@@ -491,7 +491,7 @@ float ComboBox::MeasureWidth(float availWidth) {
     return availWidth;
 }
 
-float ComboBox::MeasureHeight(float availWidth) {
+float ComboBox::MeasureHeight(float /*availWidth*/) {
     return dropped ? static_cast<float>(40 + items.size() * 32) : 40;
 }
 
@@ -899,7 +899,7 @@ float NavItem::MeasureWidth(float availWidth) {
     return availWidth;
 }
 
-float NavItem::MeasureHeight(float availWidth) {
+float NavItem::MeasureHeight(float /*availWidth*/) {
     return 38;
 }
 
@@ -980,7 +980,7 @@ float ColorRow::MeasureWidth(float availWidth) {
     return availWidth;
 }
 
-float ColorRow::MeasureHeight(float availWidth) {
+float ColorRow::MeasureHeight(float /*availWidth*/) {
     return 40;
 }
 
@@ -1060,7 +1060,7 @@ float LabelRow::MeasureWidth(float availWidth) {
     return availWidth;
 }
 
-float LabelRow::MeasureHeight(float availWidth) {
+float LabelRow::MeasureHeight(float /*availWidth*/) {
     return 40;
 }
 
@@ -1128,7 +1128,7 @@ float ThemePresets::MeasureWidth(float availWidth) {
     return availWidth;
 }
 
-float ThemePresets::MeasureHeight(float availWidth) {
+float ThemePresets::MeasureHeight(float /*availWidth*/) {
     return 76;
 }
 

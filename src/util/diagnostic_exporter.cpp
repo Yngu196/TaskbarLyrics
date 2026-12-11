@@ -371,7 +371,8 @@ bool ExportDiagnosticFile(const AppContext& app, HWND ownerWnd) {
         std::wstring path = std::wstring(exeDir) + L"\\" + defaultName;
 
         // 用宽字符 API 打开：逐字节截断转换在含中文等非 ASCII 的路径上会得到错误路径
-        FILE* f = _wfopen(path.c_str(), L"w");
+        FILE* f = nullptr;
+        ::_wfopen_s(&f, path.c_str(), L"w");
         if (f) {
             size_t n = fwrite(text.c_str(), 1, text.size(), f);
             bool writeOk = (n == text.size());
@@ -415,7 +416,10 @@ bool ExportDiagnosticFile(const AppContext& app, HWND ownerWnd) {
                 // 写入文本文件
                 std::string pathUtf8 = WideToUtf8(pszPath);
 
-                FILE* f = pathUtf8.empty() ? nullptr : fopen(pathUtf8.c_str(), "wb");
+                FILE* f = nullptr;
+                if (!pathUtf8.empty()) {
+                    ::fopen_s(&f, pathUtf8.c_str(), "wb");
+                }
                 if (f) {
                     // 写入 UTF-8 BOM
                     unsigned char bom[] = {0xEF, 0xBB, 0xBF};

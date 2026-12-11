@@ -972,7 +972,7 @@ void AdvancedPage::CollectChanges(moekoe::Config& cfg) {
 // 页面 7：关于
 // ═══════════════════════════════════════
 
-void AboutPage::BuildContent(const moekoe::Config& cfg) {
+void AboutPage::BuildContent(const moekoe::Config& /*cfg*/) {
     auto c1 = MakeCard("");
     {
         auto nameText = std::make_unique<TextBlock>();
@@ -1012,7 +1012,7 @@ void AboutPage::BuildContent(const moekoe::Config& cfg) {
     AddChild(std::move(c1));
 }
 
-void AboutPage::CollectChanges(moekoe::Config& cfg) {
+void AboutPage::CollectChanges(moekoe::Config& /*cfg*/) {
     // 关于页面不修改配置
 }
 

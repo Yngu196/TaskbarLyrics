@@ -73,7 +73,7 @@ bool TrayIcon::Initialize(HINSTANCE hInstance, HWND messageWnd, UINT callbackMsg
     nid_.uCallbackMessage = callbackMsg_;
     nid_.hIcon            = hIcon ? hIcon : ::LoadIconW(nullptr, IDI_APPLICATION);
     const wchar_t* tip    = L"MoeKoe Taskbar Lyrics";
-    std::wcsncpy(nid_.szTip, tip, ARRAYSIZE(nid_.szTip));
+    ::wcsncpy_s(nid_.szTip, ARRAYSIZE(nid_.szTip), tip, ARRAYSIZE(nid_.szTip) - 1);
     nid_.szTip[ARRAYSIZE(nid_.szTip) - 1] = L'\0';
 
     added_ = ::Shell_NotifyIconW(NIM_ADD, &nid_) != FALSE;
@@ -188,7 +188,7 @@ void TrayIcon::SetTooltip(const std::wstring& text) {
     // 只有 tooltip 文本真正变化时才调用 NIM_MODIFY，避免每帧刷新导致图标闪烁
     if (text == lastTooltip_) return;
     lastTooltip_ = text;
-    std::wcsncpy(nid_.szTip, text.c_str(), ARRAYSIZE(nid_.szTip));
+    ::wcsncpy_s(nid_.szTip, ARRAYSIZE(nid_.szTip), text.c_str(), ARRAYSIZE(nid_.szTip) - 1);
     nid_.szTip[ARRAYSIZE(nid_.szTip) - 1] = L'\0';
     nid_.uFlags = NIF_TIP;
     ::Shell_NotifyIconW(NIM_MODIFY, &nid_);

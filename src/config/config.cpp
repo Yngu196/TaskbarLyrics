@@ -146,7 +146,7 @@ using json = nlohmann::json;
 //       }
 //   }
 //
-void MigrateConfig(json& j, int fromVersion) {
+void MigrateConfig(json& /*j*/, int fromVersion) {
     if (fromVersion >= Config::kSchemaVersion) return;
 
     // v0 → v1：初始版本，无历史字段重命名需要迁移

@@ -230,7 +230,7 @@ void ShellCompanion::Shutdown() {
 // 全屏显隐控制
 // ═════════════════════════════════════════
 
-void ShellCompanion::SetFullscreenHidden(bool hidden, HWND lyricsWnd) {
+void ShellCompanion::SetFullscreenHidden(bool hidden, HWND /*lyricsWnd*/) {
     if (embedder_.IsFullscreenHidden() == hidden) return;
     HWND hwnd = embedder_.GetHandle();
     if (!hwnd) return;

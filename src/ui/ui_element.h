@@ -89,7 +89,7 @@ public:
     virtual void Draw(ID2D1RenderTarget* rt) = 0;
 
     // 带绘制上下文的渲染（新接口，子类可覆写以获取暗色模式等状态）
-    virtual void Draw(ID2D1RenderTarget* rt, const DrawContext& ctx) { Draw(rt); }
+    virtual void Draw(ID2D1RenderTarget* rt, const DrawContext&) { Draw(rt); }
 
     // ── 命中测试 ──
     // 返回最深层被命中的元素（可以是自身或子元素），nullptr 表示未命中

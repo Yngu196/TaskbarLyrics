@@ -24,7 +24,7 @@ inline D2D1_COLOR_F HexToColorF(const std::string& hex, float alpha = 1.0f) {
     D2D1_COLOR_F c = {0, 0, 0, alpha};
     if (hex.size() >= 7 && hex[0] == '#') {
         unsigned int r = 0, g = 0, b = 0;
-        if (std::sscanf(hex.c_str() + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
+        if (::sscanf_s(hex.c_str() + 1, "%02x%02x%02x", &r, &g, &b) == 3) {
             c.r = r / 255.0f; c.g = g / 255.0f; c.b = b / 255.0f;
         }
     }

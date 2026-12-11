@@ -99,7 +99,7 @@ static bool IsTaskbarAboveForeground(HMONITOR mon) {
     return pid == ::GetCurrentProcessId();
 }
 
-bool FullscreenDetector::IsForegroundFullscreen(bool debugLog) {
+bool FullscreenDetector::IsForegroundFullscreen(bool /*debugLog*/) {
     HWND fgw = ::GetForegroundWindow();
     if (!fgw) return false;
 

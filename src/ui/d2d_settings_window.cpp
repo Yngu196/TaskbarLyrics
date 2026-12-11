@@ -38,10 +38,6 @@ D2DSettingsWindow::~D2DSettingsWindow() { Close(); }
 // ═══════════════════════════════
 
 void D2DSettingsWindow::DetectDarkMode() {
-    // 检查 Windows 应用模式设置
-    BOOL dark = FALSE;
-    HRESULT hr = ::DwmGetWindowAttribute(
-        ::GetDesktopWindow(), DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
     // Fluent Design 暗色主题：始终启用暗色模式
     isDarkMode_ = true;
 }
