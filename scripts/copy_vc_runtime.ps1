@@ -127,9 +127,11 @@ function Fail {
 # aka.ms permalinks always serve the latest supported v14 redistributable, so
 # the payload is newer than (or equal to) any VS 2015-2026 toolset and stays
 # binary compatible. The trade-off is that the exact CRT version is not pinned.
+# Two permalinks per arch are kept because CI networks can drop a single
+# redirect/CDN connection mid-download; Get-OfficialRedist retries both.
 $redistUrls = @{
-    x64   = 'https://aka.ms/vc14/vc_redist.x64.exe'
-    arm64 = 'https://aka.ms/vc14/vc_redist.arm64.exe'
+    x64   = @('https://aka.ms/vc14/vc_redist.x64.exe', 'https://aka.ms/vs/17/release/vc_redist.x64.exe')
+    arm64 = @('https://aka.ms/vc14/vc_redist.arm64.exe', 'https://aka.ms/vs/17/release/vc_redist.arm64.exe')
 }
 
 function Test-CabFile {
@@ -142,6 +144,37 @@ function Test-CabFile {
             return ([System.Text.Encoding]::ASCII.GetString($buf) -eq 'MSCF')
         } finally { $stream.Dispose() }
     } catch { return $false }
+}
+
+function Get-OfficialRedist {
+    param(
+        [string[]]$Urls,
+        [string]$OutFile
+    )
+    $attempt = 0
+    foreach ($url in $Urls) {
+        foreach ($round in 1..3) {
+            $attempt++
+            if (Test-Path -LiteralPath $OutFile) {
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+            }
+            Say ("Downloading official VC++ redistributable (attempt {0}): {1}" -f $attempt, $url)
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $OutFile -UseBasicParsing -TimeoutSec 180 -ErrorAction Stop
+                if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and
+                    (Get-Item -LiteralPath $OutFile).Length -ge 1MB) {
+                    return $true
+                }
+                Say '[WARN] downloaded package missing or implausibly small'
+            } catch {
+                Say ("[WARN] download failed: {0}" -f $_.Exception.Message)
+            }
+            # Short backoff; keeps a transient CDN hiccup from failing CI while
+            # still bounding the total time spent on the fallback path.
+            Start-Sleep -Seconds ([Math]::Min(2 * $round, 10))
+        }
+    }
+    return $false
 }
 
 function Invoke-CabExpand {
@@ -212,15 +245,12 @@ function Add-CrtFromOfficialPackage {
             Copy-Item -LiteralPath $LocalPackage -Destination $package
             Say "Official redist package (local): $LocalPackage"
         } else {
-            $url = $redistUrls[$Arch]
-            if (-not $url) { Say "[WARN] no official redist URL for $Arch"; return $false }
-            Say "Downloading official VC++ redistributable: $url"
-            try {
-                Invoke-WebRequest -Uri $url -OutFile $package -UseBasicParsing -TimeoutSec 180 -ErrorAction Stop
-            } catch {
-                Say "[WARN] download failed: $($_.Exception.Message)"
+            $urls = $redistUrls[$Arch]
+            if (-not $urls -or $urls.Count -eq 0) {
+                Say "[WARN] no official redist URL for $Arch"
                 return $false
             }
+            if (-not (Get-OfficialRedist -Urls $urls -OutFile $package)) { return $false }
         }
         if (-not (Test-Path -LiteralPath $package -PathType Leaf) -or (Get-Item -LiteralPath $package).Length -lt 1MB) {
             Say '[WARN] redist package missing or implausibly small'
@@ -367,6 +397,8 @@ if ($env:VCToolsRedistDir) {
 foreach ($common in @(
     'C:\Program Files\Microsoft Visual Studio\2022',
     'C:\Program Files (x86)\Microsoft Visual Studio\2022',
+    'C:\Program Files\Microsoft Visual Studio\2022\BuildTools',
+    'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools',
     'D:\VisualStudioCommunity2022',
     'D:\Program Files\Microsoft Visual Studio\2022'
 )) { Add-Root $common }
@@ -455,7 +487,7 @@ if ($source) {
         $msg = @"
 No VC++ CRT for $Arch could be resolved.
 Local Visual Studio Redist candidates: $($ordered.Count) (listed above).
-Official redistributable fallback also failed: $($redistUrls[$Arch]).
+Official redistributable fallback also failed for: $($redistUrls[$Arch] -join ', ').
 The package is fetched from aka.ms and expanded with the Windows built-in
 expand.exe; check network access, or pass -RedistPackage with a local copy.
 "@

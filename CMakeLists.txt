@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(MoeKoeTaskbarLyrics
-    VERSION 1.0.10
+    VERSION 1.1.0
     DESCRIPTION "MoeKoeMusic Windows Taskbar Lyrics Plugin"
     LANGUAGES CXX)
 
@@ -50,7 +50,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 启用 Windows 10/11 SDK
 if(MSVC)
     add_compile_options(/W4 /permissive- /utf-8 /EHsc)
-    # /await /winrt 已移至主目标 target_compile_options，避免 FetchContent 引入的
+    # /await 已移至主目标 target_compile_options，避免 FetchContent 引入的
     # Catch2 等子项目继承已废弃的 /await 标志（MSVC 14.51+ 会报 C2338 static_assert）
     add_compile_definitions(_WIN32_WINNT=0x0A00 WINVER=0x0A00 NOMINMAX UNICODE _UNICODE)
     set(CMAKE_WIN32_EXECUTABLE ON)
@@ -456,7 +456,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${HTTPLIB_INCLUDE_DIR}
 )
 
-target_compile_options(${PROJECT_NAME} PRIVATE /await /winrt)  # C++/WinRT 支持 (SMTC API)，仅主项目生效
+target_compile_options(${PROJECT_NAME} PRIVATE /await)  # C++/WinRT 协程支持 (SMTC API)，仅主项目生效
 target_compile_definitions(${PROJECT_NAME} PRIVATE KISSFFT_STATIC)
 
 target_link_libraries(${PROJECT_NAME} PRIVATE
