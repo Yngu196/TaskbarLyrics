@@ -525,48 +525,55 @@ HoverButton TaskbarWindow::HitTestButton(int x, int y) const {
 
     RECT rc{};
     ::GetWindowRect(hwnd_, &rc);
-    const int w = rc.right - rc.left;
-    const int h = rc.bottom - rc.top;
+    const float w = static_cast<float>(rc.right - rc.left);
+    const float h = static_cast<float>(rc.bottom - rc.top);
+
+    // 几何必须与渲染端 DrawHoverControls 完全一致：
+    // 间距按 DPI 缩放（BUTTON_SPACING）且用浮点运算，避免高 DPI 下
+    // 命中区域与可见图标错位 1~2px 导致点击无效
+    const float dpiScale =
+        static_cast<float>(::GetDpiForWindow(hwnd_)) / 96.0f;
+    const float spacing = constants::BUTTON_SPACING * dpiScale;
+    const float fx = static_cast<float>(x);
+    const float fy = static_cast<float>(y);
 
     const bool isVert = IsVerticalTaskbar();
 
     if (isVert) {
         // 垂直任务栏：按钮垂直堆叠
-        const int btnSize = std::min(static_cast<int>(w * 0.7), 28);
-        const int spacing = 2;
-        const int totalBtnHeight = btnSize * 3 + spacing * 2;
-        const int btnX = (w - btnSize) / 2;
-        const int startY = (h - totalBtnHeight) / 2;
+        const float btnSize = std::min(w * 0.7f, 28.0f);
+        const float totalBtnHeight = btnSize * 3.0f + spacing * 2.0f;
+        const float btnX = (w - btnSize) / 2.0f;
+        const float startY = (h - totalBtnHeight) / 2.0f;
 
-        if (x < btnX || x > btnX + btnSize) return HoverButton::None;
+        if (fx < btnX || fx > btnX + btnSize) return HoverButton::None;
 
-        int nextY = startY + (btnSize + spacing) * 2;
-        if (y >= nextY && y <= nextY + btnSize) return HoverButton::Next;
+        const float nextY = startY + (btnSize + spacing) * 2.0f;
+        if (fy >= nextY && fy <= nextY + btnSize) return HoverButton::Next;
 
-        int ppY = startY + btnSize + spacing;
-        if (y >= ppY && y <= ppY + btnSize) return HoverButton::PlayPause;
+        const float ppY = startY + btnSize + spacing;
+        if (fy >= ppY && fy <= ppY + btnSize) return HoverButton::PlayPause;
 
-        if (y >= startY && y <= startY + btnSize) return HoverButton::Prev;
+        if (fy >= startY && fy <= startY + btnSize) return HoverButton::Prev;
 
         return HoverButton::None;
     }
 
     // 水平任务栏：按钮水平排列
-    const int btnSize = static_cast<int>(h * 0.7);
-    const int btnY = (h - btnSize) / 2;
-    const int spacing = 2;
-    const int totalBtnWidth = btnSize * 3 + spacing * 2;
-    const int startX = (w - totalBtnWidth) / 2;
+    const float btnSize = h * 0.7f;
+    const float btnY = (h - btnSize) / 2.0f;
+    const float totalBtnWidth = btnSize * 3.0f + spacing * 2.0f;
+    const float startX = (w - totalBtnWidth) / 2.0f;
 
-    if (y < btnY || y > btnY + btnSize) return HoverButton::None;
+    if (fy < btnY || fy > btnY + btnSize) return HoverButton::None;
 
-    int nextX = startX + (btnSize + spacing) * 2;
-    if (x >= nextX && x <= nextX + btnSize) return HoverButton::Next;
+    const float nextX = startX + (btnSize + spacing) * 2.0f;
+    if (fx >= nextX && fx <= nextX + btnSize) return HoverButton::Next;
 
-    int ppX = startX + btnSize + spacing;
-    if (x >= ppX && x <= ppX + btnSize) return HoverButton::PlayPause;
+    const float ppX = startX + btnSize + spacing;
+    if (fx >= ppX && fx <= ppX + btnSize) return HoverButton::PlayPause;
 
-    if (x >= startX && x <= startX + btnSize) return HoverButton::Prev;
+    if (fx >= startX && fx <= startX + btnSize) return HoverButton::Prev;
 
     return HoverButton::None;
 }

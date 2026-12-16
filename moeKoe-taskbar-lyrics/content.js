@@ -10,12 +10,18 @@
     if (window.__taskbarLyricsInjected) return;
     window.__taskbarLyricsInjected = true;
 
+    // 桌面歌词窗口的 Audio 是影子实例，不应消费 seek（HTTP 读后即清通道
+    // 已有同样约束；storage 通道也必须遵守，否则主窗口可能拿不到请求）
+    var isShadowLyricsPage = /lyrics/.test(location.hash || '');
+
     // ── 任务栏卡片拖动进度条 → 设置播放器进度 ──
     //
     // MoeKoeMusic 的播放器由 new Audio() 创建，不挂载在 DOM 上，
     // audio-bridge.js 在页面主世界包装 Audio 构造器，拿到真实实例后由
     // applySeekRequest() 通过 postMessage 直接写入 currentTime。
-    // 请求来源有三条：runtime 消息、storage 轮询、EXE HTTP 轮询（见下）。
+    // 请求来源有三条：runtime 消息、storage 变更（onChanged + 低频轮询）、
+    // EXE HTTP 轮询（见下）。onChanged 是 storage 通道的低延迟主路径，
+    // 轮询仅用于 Electron 下 onChanged 不触发时的兜底。
     var lastSeekPosition = -1;
     var lastSeekAt = 0;
     var lastSeekTs = 0;   // 已处理过的最新请求时间戳（防止轮询重复执行）
@@ -56,6 +62,18 @@
         // 直接写 currentTime 已被验证生效，应用 timeupdate 会自动同步新位置。
     }
 
+    // storage 通道统一消费：onChanged 与轮询共用 ts 去重，避免先触发
+    // onChanged 后轮询再次执行同一 seek（原轮询未更新时间戳）。
+    function consumeStorageSeek(v, channel) {
+        if (isShadowLyricsPage) return;
+        if (!v || typeof v.position !== 'number') return;
+        var ts = typeof v.ts === 'number' ? v.ts : 0;
+        if (ts && ts <= lastSeekTs) return;
+        if (ts) lastSeekTs = ts;
+        mark('__tl_ch', channel);
+        applySeekRequest(v.position, v.duration);
+    }
+
     // 主世界回执：证明 Audio 实例已被捕获并写入 currentTime
     window.addEventListener('message', function (event) {
         if (event.source !== window) return;
@@ -73,23 +91,24 @@
     try {
         chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
             if (!msg || msg.type !== 'taskbarSeek') return;
+            if (isShadowLyricsPage) {
+                sendResponse({ success: true });
+                return;
+            }
             mark('__tl_ch', 'runtime-message');
+            // 消息先到时推进 ts，抑制随后 storage 通道的重复执行
+            lastSeekTs = Math.max(lastSeekTs, Date.now());
             applySeekRequest(msg.position, msg.duration);
             sendResponse({ success: true });
         });
     } catch (e) {}
 
-    // 通道 B：chrome.storage.local 轮询
-    // Electron 的 content script 中 storage.onChanged 不一定触发，
-    // 因此主动轮询（400ms）保证 seek 请求一定被读到，onChanged 仅作低延迟补充。
+    // 通道 B：chrome.storage.local
+    // onChanged 是低延迟主路径；Electron 的 content script 中它不一定触发，
+    // 因此保留低频轮询兜底（2s，而非原来的 500ms）。
     function readSeekRequest() {
         var done = function (res) {
-            var v = res && res.taskbarSeekRequest;
-            if (!v || typeof v.position !== 'number') return;
-            if (typeof v.ts === 'number' && v.ts <= lastSeekTs) return;
-            lastSeekTs = typeof v.ts === 'number' ? v.ts : Date.now();
-            mark('__tl_ch', 'storage-poll');
-            applySeekRequest(v.position, v.duration);
+            consumeStorageSeek(res && res.taskbarSeekRequest, 'storage-poll');
         };
         try {
             var p = chrome.storage.local.get('taskbarSeekRequest', function (res) { done(res); });
@@ -102,10 +121,7 @@
     try {
         chrome.storage.onChanged.addListener(function (changes, area) {
             if (area !== 'local' || !changes || !changes.taskbarSeekRequest) return;
-            var v = changes.taskbarSeekRequest.newValue;
-            if (!v || typeof v.position !== 'number') return;
-            mark('__tl_ch', 'storage-onchanged');
-            applySeekRequest(v.position, v.duration);
+            consumeStorageSeek(changes.taskbarSeekRequest.newValue, 'storage-onchanged');
         });
     } catch (e) {}
 
@@ -143,11 +159,9 @@
             .finally(function () { if (timer) clearTimeout(timer); });
     }
 
-    // 合并 storage / HTTP 两条兜底轮询为单一 500ms tick，
-    // 减少每页面每秒的异步操作次数；onChanged 仍作为低延迟补充
-    setInterval(function () {
-        readSeekRequest();
-        pollHttpSeek();
-    }, 500);
+    // HTTP 是读后即清的兜底主通道，仍保持 500ms；storage 仅作 2s 低频兜底，
+    // onChanged 负责低延迟。拆开频率后每页面每秒异步操作减少一半。
+    setInterval(pollHttpSeek, 500);
+    setInterval(readSeekRequest, 2000);
 
 })();

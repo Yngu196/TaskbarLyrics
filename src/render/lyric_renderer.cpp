@@ -583,6 +583,12 @@ void TaskbarRenderer::DrawHoverControls(bool isPlaying) {
         if (format) renderTarget_->DrawTextW(&glyph, 1, format, rect, hoverIconBrush_.Get());
     };
 
+    // 近不可见点击热区：分层窗口（UpdateLayeredWindow）按像素 alpha 命中测试，
+    // alpha=0 的像素点击会穿透到下层窗口，导致按钮"容易失效"。
+    // 在整个按钮条上铺一层 alpha≈0.8% 的填充，肉眼不可见但保证整条区域可命中，
+    // 同时避免鼠标移入按钮间隙时穿透引发 WM_MOUSELEAVE 使按钮闪烁消失。
+    const float hitAlpha = 2.0f / 255.0f;
+
     if (isVerticalTaskbar_) {
         // ── 垂直任务栏：按钮垂直堆叠（窄窗口放不下水平排列）──
         const FLOAT btnSize = std::min(w * 0.7f, 28.0f);
@@ -591,6 +597,12 @@ void TaskbarRenderer::DrawHoverControls(bool isPlaying) {
         const FLOAT totalBtnHeight = btnSize * 3.0f + spacing * 2.0f;
         const FLOAT btnX = (w - btnSize) / 2.0f;
         const FLOAT startY = (h - totalBtnHeight) / 2.0f;
+
+        hoverIconBrush_->SetOpacity(hitAlpha);
+        renderTarget_->FillRectangle(
+            D2D1::RectF(btnX, startY, btnX + btnSize, startY + totalBtnHeight),
+            hoverIconBrush_.Get());
+        hoverIconBrush_->SetOpacity(1.0f);
 
         // btnFormat_ 的字号按窗口高度生成；对于纵向窗口会远大于实际按钮。
         // 单独创建按按钮尺寸缩放的格式，保证三个图标清晰且互不重叠。
@@ -634,6 +646,12 @@ void TaskbarRenderer::DrawHoverControls(bool isPlaying) {
         const FLOAT btnY = (h - btnSize) / 2.0f;
 
         if (!btnFormat_) return;
+
+        hoverIconBrush_->SetOpacity(hitAlpha);
+        renderTarget_->FillRectangle(
+            D2D1::RectF(startX, btnY, startX + totalBtnWidth, btnY + btnSize),
+            hoverIconBrush_.Get());
+        hoverIconBrush_->SetOpacity(1.0f);
 
         drawButton(D2D1::RectF(startX, btnY, startX + btnSize, btnY + btnSize),
                    L'\uE892', btnFormat_.Get());
